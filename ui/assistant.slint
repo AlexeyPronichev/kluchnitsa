@@ -1,0 +1,579 @@
+// Вкладка «Ассистент»: разговор с локальной моделью. Пароли показывает приложение карточками,
+// изменения модель только предлагает — применяет их пользователь.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons, Icon, Btn, Chip, Input } from "theme.slint";
+
+// kind: 0 — вопрос, 1 — ответ, 2 — серая строчка, 3 — ошибка, 4 — карточка аккаунта, 5 — предложение, 6 — блок кода
+// state предложения: 0 — ждёт, 1 — применено, 2 — отменено
+export struct ChatItem {
+    kind: int,
+    index: int,
+    text: string,
+    title: string,
+    sub: string,
+    secret: string,
+    revealed: bool,
+    account-id: int,
+    person-id: int,
+    has-totp: bool,
+    code: string,
+    proposal-id: int,
+    rows: [string],
+    state: int,
+    result: string,
+    password-label: string,
+    password: string,
+    error: string,
+}
+
+export global ChatData {
+    in property <[ChatItem]> items;
+    in property <bool> busy;
+    in property <string> live;
+    in property <int> live-tick;
+    in property <string> model-status;
+    // 0 — не запущена, 1 — загружается, 2 — готова, 3 — ошибка
+    in property <int> model-state;
+    in property <int> totp-secs: 30;
+    in-out property <string> input;
+    callback send(string);
+    callback new-chat();
+    callback toggle-secret(int);
+    callback copy-secret(int);
+    callback copy-code(int);
+    callback open-account(int, int);
+    callback apply(int, string);
+    callback cancel(int);
+    callback undo(int);
+    callback copy-text(int);
+}
+
+component Bubble inherits Rectangle {
+    in property <string> text;
+    background: Theme.raised;
+    border-radius: 18px;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        Text {
+            text: root.text;
+            color: Theme.ink;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component AccountCard inherits Rectangle {
+    in property <ChatItem> item;
+    background: Theme.surface;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.line2;
+    VerticalLayout {
+        padding: 16px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 8px;
+        HorizontalLayout {
+            Text {
+                text: root.item.title;
+                color: Theme.ink;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            Btn {
+                text: "Открыть в хранилище";
+                flat: true;
+                h: 32px;
+                clicked => {
+                    ChatData.open-account(root.item.person-id, root.item.account-id);
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                width: 64px;
+                text: "Логин";
+                color: Theme.sec;
+                font-size: 14px;
+            }
+            Text {
+                text: root.item.sub == "" ? "—" : root.item.sub;
+                color: Theme.ink;
+                font-size: 14px;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                width: 64px;
+                text: "Пароль";
+                color: Theme.sec;
+                font-size: 14px;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.item.secret;
+                font-family: Theme.mono;
+                font-size: 18px;
+                color: Theme.ink;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Btn {
+                    text: root.item.revealed ? "Скрыть" : "Показать";
+                    icon: root.item.revealed ? Icons.eye-off : Icons.eye;
+                    h: 40px;
+                    clicked => {
+                        ChatData.toggle-secret(root.item.index);
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Btn {
+                    text: "Копировать";
+                    icon: Icons.copy;
+                    primary: true;
+                    h: 40px;
+                    clicked => {
+                        ChatData.copy-secret(root.item.account-id);
+                    }
+                }
+            }
+        }
+        if root.item.has-totp: HorizontalLayout {
+            spacing: 10px;
+            Text {
+                width: 64px;
+                text: "Код";
+                color: Theme.sec;
+                font-size: 14px;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.item.code + "   ещё \{ChatData.totp-secs} с";
+                font-family: Theme.mono;
+                font-size: 18px;
+                color: Theme.ink;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Btn {
+                    text: "Копировать код";
+                    icon: Icons.copy;
+                    h: 40px;
+                    clicked => {
+                        ChatData.copy-code(root.item.account-id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+component ProposalCard inherits Rectangle {
+    in property <ChatItem> item;
+    background: Theme.surface;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: root.item.state == 0 ? Theme.accent : Theme.line2;
+    VerticalLayout {
+        padding: 16px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 8px;
+        Text {
+            text: root.item.title;
+            color: Theme.ink;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        for r in root.item.rows: Text {
+            text: r;
+            color: Theme.ink;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+        if root.item.password-label != "" && root.item.state == 0: VerticalLayout {
+            spacing: 6px;
+            padding-top: 4px;
+            Text {
+                text: root.item.password-label;
+                color: Theme.sec;
+                font-size: 13px;
+            }
+            pw := Input {
+                text: root.item.password;
+                font-size: 16px;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                padding-top: 4px;
+                Btn {
+                    text: "Применить";
+                    primary: true;
+                    h: 44px;
+                    clicked => {
+                        ChatData.apply(root.item.proposal-id, pw.text);
+                    }
+                }
+                Btn {
+                    text: "Отмена";
+                    h: 44px;
+                    clicked => {
+                        ChatData.cancel(root.item.proposal-id);
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+        if root.item.password-label == "" && root.item.state == 0: HorizontalLayout {
+            spacing: 10px;
+            padding-top: 4px;
+            Btn {
+                text: "Применить";
+                primary: true;
+                h: 44px;
+                clicked => {
+                    ChatData.apply(root.item.proposal-id, "");
+                }
+            }
+            Btn {
+                text: "Отмена";
+                h: 44px;
+                clicked => {
+                    ChatData.cancel(root.item.proposal-id);
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+        }
+        if root.item.state == 1: HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: root.item.result;
+                color: Theme.ok;
+                font-size: 14px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+            Btn {
+                text: "Отменить";
+                h: 36px;
+                clicked => {
+                    ChatData.undo(root.item.proposal-id);
+                }
+            }
+        }
+        if root.item.state == 2: Text {
+            text: root.item.result;
+            color: Theme.sec;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+        if root.item.error != "": Text {
+            text: root.item.error;
+            color: Theme.danger;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component AssistantView inherits Rectangle {
+    // плавное появление при переходе на вкладку
+    property <float> appear: 0;
+    animate appear { duration: 200ms; easing: ease-out; }
+    init => {
+        self.appear = 1;
+    }
+    opacity: root.appear;
+    property <int> count: ChatData.items.length + (ChatData.busy ? 1 : 0);
+    property <int> tick: ChatData.live-tick;
+    property <int> scroll-ticks;
+    changed tick => {
+        root.scroll-ticks = 3;
+    }
+    changed count => {
+        root.scroll-ticks = 6;
+    }
+    // Прокручиваем к концу несколько тактов подряд: высота новых сообщений досчитывается не сразу.
+    Timer {
+        interval: 40ms;
+        running: root.scroll-ticks > 0;
+        triggered => {
+            sv.content-y = min(0px, sv.visible-height - sv.content-height);
+            root.scroll-ticks -= 1;
+        }
+    }
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding-left: 28px;
+            padding-right: 28px;
+            padding-top: 14px;
+            padding-bottom: 6px;
+            spacing: 12px;
+            alignment: end;
+            HorizontalLayout {
+                spacing: 7px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: ChatData.model-state == 2 ? Theme.good : ChatData.model-state == 3 ? Theme.danger : ChatData.model-state == 1 ? Theme.warn : Theme.dim;
+                    }
+                }
+                Text {
+                    // Длинная ошибка целиком видна в разговоре, здесь — одна строка.
+                    text: ChatData.model-status;
+                    color: Theme.sec;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    max-width: 460px;
+                }
+            }
+            Btn {
+                text: "Новый разговор";
+                h: 36px;
+                clicked => {
+                    ChatData.new-chat();
+                }
+            }
+        }
+        sv := ScrollView {
+            vertical-stretch: 1;
+            HorizontalLayout {
+                alignment: center;
+                VerticalLayout {
+                    max-width: 860px;
+                    preferred-width: 860px;
+                    min-width: 0px;
+                    padding-top: 12px;
+                    padding-bottom: 20px;
+                    spacing: 12px;
+                    alignment: start;
+                    if ChatData.items.length == 0: VerticalLayout {
+                        spacing: 8px;
+                        padding-top: 40px;
+                        Text {
+                            text: "Ассистент Ключницы";
+                            font-size: 24px;
+                            font-weight: 600;
+                            color: Theme.ink;
+                        }
+                        Text {
+                            text: "Спроси про пароли и аккаунты или скажи, что поменялось: ассистент сам найдёт нужное в базе. Паролей он не видит, их показывает приложение, а менять что-то может только с твоего подтверждения. Работает на этом компьютере, без интернета.";
+                            color: Theme.sec;
+                            wrap: word-wrap;
+                        }
+                        if ChatData.model-state == 3: Text {
+                            text: ChatData.model-status;
+                            color: Theme.danger;
+                            wrap: word-wrap;
+                        }
+                    }
+                    for it in ChatData.items: VerticalLayout {
+                        if it.kind == 0: HorizontalLayout {
+                            alignment: end;
+                            Bubble {
+                                text: it.text;
+                                max-width: 640px;
+                            }
+                        }
+                        if it.kind == 1: Text {
+                            text: it.text;
+                            color: Theme.ink;
+                            wrap: word-wrap;
+                        }
+                        if it.kind == 2: HorizontalLayout {
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                Icon {
+                                    d: Icons.search;
+                                    tint: Theme.sec;
+                                    size: 14px;
+                                }
+                            }
+                            Text {
+                                text: it.text;
+                                color: Theme.sec;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        if it.kind == 3: Text {
+                            text: it.text;
+                            color: Theme.danger;
+                            wrap: word-wrap;
+                        }
+                        if it.kind == 4: AccountCard {
+                            item: it;
+                        }
+                        if it.kind == 5: ProposalCard {
+                            item: it;
+                        }
+                        if it.kind == 6: Rectangle {
+                            background: Theme.side;
+                            border-radius: 12px;
+                            border-width: 1px;
+                            border-color: Theme.line2;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    Text {
+                                        text: it.title == "" ? "код" : it.title;
+                                        color: Theme.sec;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 0;
+                                        Btn {
+                                            text: "Копировать";
+                                            icon: Icons.copy;
+                                            h: 32px;
+                                            clicked => {
+                                                ChatData.copy-text(it.index);
+                                            }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: it.text;
+                                    font-family: Theme.mono;
+                                    font-size: 14px;
+                                    color: Theme.ink;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                    if ChatData.busy && ChatData.live != "": Text {
+                        text: ChatData.live;
+                        color: Theme.ink;
+                        wrap: word-wrap;
+                    }
+                    if ChatData.busy && ChatData.live == "": Text {
+                        text: ChatData.model-state == 1 ? "Загружаю модель, это может занять до минуты…" : "Думаю…";
+                        color: Theme.sec;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                max-width: 860px;
+                    preferred-width: 860px;
+                    min-width: 0px;
+                padding-bottom: 24px;
+                padding-top: 8px;
+                spacing: 10px;
+                // подсказки растягиваются ровно на ширину поля ввода с кнопкой
+                if ChatData.items.length == 0: HorizontalLayout {
+                    spacing: 8px;
+                    for s in ["Пароль от рабочей почты", "Что на старых паролях?", "Что давно не менялось?", "Обновил пароль на Ozon и VK"]: Rectangle {
+                        height: 36px;
+                        horizontal-stretch: 1;
+                        border-radius: 18px;
+                        border-width: 1px;
+                        border-color: Theme.line3;
+                        background: sta.has-hover ? Theme.hover : transparent;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            Text {
+                                text: s;
+                                color: Theme.ink2;
+                                font-size: 14px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        sta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                ChatData.send(s);
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Input {
+                        text <=> ChatData.input;
+                        placeholder: "Спроси или напиши, что поменялось";
+                        font-size: 16px;
+                        horizontal-stretch: 1;
+                        accepted => {
+                            ChatData.send(ChatData.input);
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Btn {
+                            text: "Отправить";
+                            icon: Icons.send;
+                            primary: true;
+                            h: 40px;
+                            clicked => {
+                                ChatData.send(ChatData.input);
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: start;
+                        horizontal-stretch: 0;
+                        Icon {
+                            d: Icons.key;
+                            tint: Theme.sec;
+                            size: 15px;
+                        }
+                    }
+                    Text {
+                        text: "Пароли показывает приложение, а не модель. Без кнопки «Применить» в базу ничего не пишется. Разговор не сохраняется.";
+                        color: Theme.sec;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,9 @@
+/target
+/.tools
+/dev-data
+/dist
+/model
+/llama
+*.tmp
+*.log
+/CLAUDE.md

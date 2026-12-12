@@ -1,0 +1,416 @@
+//! Вкладка «Ассистент»: разговор, карточки, запуск модели и применение предложенных изменений.
+//! Модель отвечает в отдельном потоке на копии базы; результат возвращается в окно.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::Result;
+use serde_json::Value;
+use slint::{ComponentHandle, SharedString};
+
+use crate::agent::{self, Event};
+use crate::changes::Change;
+use crate::model::Vault;
+use crate::view::model;
+use crate::{clipboard, llm, totp, util, view, App, AppWindow, ChatData, ChatItem};
+
+const HIDDEN: &str = "••••••••••••";
+
+pub enum Entry {
+    User(String),
+    Assistant(String),
+    Note(String),
+    Error(String),
+    Account { id: u64, revealed: bool },
+    Proposal(u64),
+    Code { lang: String, code: String },
+}
+
+pub enum ProposalState {
+    Pending,
+    Applied(String),
+    Closed(String),
+}
+
+pub struct Proposal {
+    pub id: u64,
+    change: Change,
+    title: String,
+    rows: Vec<String>,
+    password_label: String,
+    password: String,
+    state: ProposalState,
+    error: String,
+    before: Option<Vault>,
+    after_changes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModelState {
+    Off,
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+pub struct Chat {
+    pub entries: Vec<Entry>,
+    pub history: Vec<Value>,
+    pub proposals: Vec<Proposal>,
+    pub busy: bool,
+    /// Текст ответа, пока модель его пишет.
+    pub live: String,
+    live_tick: i32,
+    pub generation: u64,
+    next_proposal: u64,
+    pub model: ModelState,
+    pub server: Option<llm::Server>,
+    pub app_dir: PathBuf,
+}
+
+impl Chat {
+    pub fn new(app_dir: PathBuf) -> Chat {
+        Chat {
+            entries: Vec::new(),
+            history: Vec::new(),
+            proposals: Vec::new(),
+            busy: false,
+            live: String::new(),
+            live_tick: 0,
+            generation: 0,
+            next_proposal: 1,
+            model: ModelState::Off,
+            server: None,
+            app_dir,
+        }
+    }
+}
+
+fn code_for(secret: &str) -> String {
+    totp::code_at(secret, totp::unix_now())
+        .map(|c| format!("{} {}", &c[..3], &c[3..]))
+        .unwrap_or_default()
+}
+
+/// Перерисовывает вкладку ассистента.
+pub fn render(app: &App, ui: &AppWindow) {
+    let chat = &app.chat;
+    let v = &app.vault;
+    let items: Vec<ChatItem> = chat
+        .entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let index = i as i32;
+            match e {
+                Entry::User(t) => ChatItem { kind: 0, index, text: t.into(), ..Default::default() },
+                Entry::Assistant(t) => ChatItem { kind: 1, index, text: t.into(), ..Default::default() },
+                Entry::Note(t) => ChatItem { kind: 2, index, text: t.into(), ..Default::default() },
+                Entry::Error(t) => ChatItem { kind: 3, index, text: t.into(), ..Default::default() },
+                Entry::Code { lang, code } => ChatItem { kind: 6, index, title: lang.into(), text: code.into(), ..Default::default() },
+                Entry::Account { id, revealed } => match v.account(*id) {
+                    Some(a) => {
+                        let pw = v.effective_password(a).unwrap_or_default();
+                        let person = v.person(a.person_id).map(|p| p.name.clone()).unwrap_or_default();
+                        ChatItem {
+                            kind: 4,
+                            index,
+                            title: format!("{} · {}", a.service, person).into(),
+                            sub: a.login.clone().into(),
+                            secret: if pw.is_empty() {
+                                "не задан".into()
+                            } else if *revealed {
+                                pw.into()
+                            } else {
+                                HIDDEN.into()
+                            },
+                            revealed: *revealed,
+                            account_id: a.id as i32,
+                            person_id: a.person_id as i32,
+                            has_totp: !a.totp_secret.is_empty(),
+                            code: code_for(&a.totp_secret).into(),
+                            ..Default::default()
+                        }
+                    }
+                    None => ChatItem { kind: 2, index, text: "Этого аккаунта уже нет в базе".into(), ..Default::default() },
+                },
+                Entry::Proposal(pid) => match chat.proposals.iter().find(|p| p.id == *pid) {
+                    Some(p) => {
+                        let (state, result) = match &p.state {
+                            ProposalState::Pending => (0, String::new()),
+                            ProposalState::Applied(s) => (1, s.clone()),
+                            ProposalState::Closed(s) => (2, s.clone()),
+                        };
+                        ChatItem {
+                            kind: 5,
+                            index,
+                            title: p.title.clone().into(),
+                            proposal_id: p.id as i32,
+                            rows: model(p.rows.iter().map(|r| SharedString::from(r.as_str())).collect()),
+                            state,
+                            result: result.into(),
+                            password_label: p.password_label.clone().into(),
+                            password: p.password.clone().into(),
+                            error: p.error.clone().into(),
+                            ..Default::default()
+                        }
+                    }
+                    None => ChatItem { kind: 2, index, ..Default::default() },
+                },
+            }
+        })
+        .collect();
+    let data = ui.global::<ChatData>();
+    data.set_items(model(items));
+    data.set_busy(chat.busy);
+    data.set_live(chat.live.clone().into());
+    let (state, status) = match &chat.model {
+        ModelState::Off => (0, "Модель запустится при первом вопросе".to_string()),
+        ModelState::Loading => (1, "Загружаю модель…".to_string()),
+        ModelState::Ready => (2, "Qwen готов · работает на этом компьютере".to_string()),
+        ModelState::Failed(e) => (3, e.clone()),
+    };
+    data.set_model_state(state);
+    data.set_model_status(status.into());
+}
+
+/// Запускает llama-server, если он ещё не запущен. Модель грузится в фоне.
+pub fn ensure_server(app: &mut App) {
+    let chat = &mut app.chat;
+    if let Some(server) = chat.server.as_mut() {
+        if server.alive() {
+            return;
+        }
+        chat.server = None;
+    }
+    match llm::find_files(&chat.app_dir).and_then(|files| llm::start(&files)) {
+        Ok(server) => {
+            let port = server.port;
+            chat.server = Some(server);
+            chat.model = ModelState::Loading;
+            std::thread::spawn(move || {
+                let result = llm::wait_ready(port, Duration::from_secs(300));
+                let _ = slint::invoke_from_event_loop(move || {
+                    crate::with_app(move |app, ui| {
+                        if app.chat.server.as_ref().map(|s| s.port) == Some(port) {
+                            app.chat.model = match result {
+                                Ok(()) => ModelState::Ready,
+                                Err(e) => ModelState::Failed(format!("Модель не загрузилась: {e:#}")),
+                            };
+                            render(app, ui);
+                        }
+                    })
+                });
+            });
+        }
+        Err(e) => chat.model = ModelState::Failed(format!("Модель не запустилась: {e:#}")),
+    }
+}
+
+/// Отправляет вопрос модели. Ответ придёт позже и сам появится в разговоре.
+pub fn send(app: &mut App, ui: &AppWindow, text: &str) {
+    let text = text.trim().to_string();
+    if text.is_empty() || app.chat.busy {
+        return;
+    }
+    ui.global::<ChatData>().set_input(SharedString::new());
+    app.chat.entries.push(Entry::User(text.clone()));
+    ensure_server(app);
+    let Some(port) = app.chat.server.as_ref().map(|s| s.port) else {
+        if let ModelState::Failed(e) = &app.chat.model {
+            app.chat.entries.push(Entry::Error(e.clone()));
+        }
+        return;
+    };
+    app.chat.busy = true;
+    let generation = app.chat.generation;
+    let history = app.chat.history.clone();
+    let snapshot = app.vault.clone();
+    std::thread::spawn(move || {
+        let mut last = std::time::Instant::now();
+        let mut on_text = move |t: &str| {
+            if !t.is_empty() && last.elapsed() < Duration::from_millis(80) {
+                return;
+            }
+            last = std::time::Instant::now();
+            let text = t.to_string();
+            let _ = slint::invoke_from_event_loop(move || {
+                crate::with_app(move |app, ui| show_live(app, ui, generation, text));
+            });
+        };
+        let result = llm::wait_ready(port, Duration::from_secs(300))
+            .and_then(|_| agent::run_turn(port, &history, &text, &snapshot, &mut on_text));
+        let _ = slint::invoke_from_event_loop(move || {
+            crate::with_app(move |app, ui| finish_turn(app, ui, generation, result));
+        });
+    });
+}
+
+fn finish_turn(app: &mut App, ui: &AppWindow, generation: u64, result: Result<agent::Turn>) {
+    if app.chat.generation != generation {
+        return; // пока модель думала, начали новый разговор
+    }
+    app.chat.busy = false;
+    app.chat.live.clear();
+    match result {
+        Ok(turn) => {
+            if app.chat.model == ModelState::Loading {
+                app.chat.model = ModelState::Ready;
+            }
+            app.chat.history.extend(turn.messages);
+            let mut cards = Vec::new();
+            for event in turn.events {
+                match event {
+                    Event::Note(t) => app.chat.entries.push(Entry::Note(t)),
+                    Event::ShowAccount(id) => {
+                        if !cards.iter().any(|c| matches!(c, Entry::Account { id: x, .. } if *x == id)) {
+                            cards.push(Entry::Account { id, revealed: false });
+                        }
+                    }
+                    Event::Propose(change) => {
+                        let id = app.chat.next_proposal;
+                        app.chat.next_proposal += 1;
+                        let card = change.card(&app.vault);
+                        app.chat.proposals.push(Proposal {
+                            id,
+                            change,
+                            title: card.title,
+                            rows: card.rows,
+                            password_label: card.password_label.unwrap_or_default(),
+                            password: card.password,
+                            state: ProposalState::Pending,
+                            error: String::new(),
+                            before: None,
+                            after_changes: 0,
+                        });
+                        cards.push(Entry::Proposal(id));
+                    }
+                }
+            }
+            for segment in agent::split_segments(&turn.answer) {
+                match segment {
+                    agent::Segment::Text(t) => app.chat.entries.push(Entry::Assistant(t)),
+                    agent::Segment::Code { lang, code } => app.chat.entries.push(Entry::Code { lang, code }),
+                }
+            }
+            app.chat.entries.extend(cards);
+        }
+        Err(e) => app.chat.entries.push(Entry::Error(format!("Модель не ответила: {e:#}"))),
+    }
+    render(app, ui);
+}
+
+pub fn new_chat(app: &mut App) {
+    let chat = &mut app.chat;
+    chat.generation += 1;
+    chat.entries.clear();
+    chat.history.clear();
+    chat.proposals.clear();
+    chat.busy = false;
+    chat.live.clear();
+}
+
+/// Текст ответа, пока модель его пишет: обновляем только его, без пересборки всего разговора.
+fn show_live(app: &mut App, ui: &AppWindow, generation: u64, text: String) {
+    if app.chat.generation != generation || !app.chat.busy {
+        return;
+    }
+    app.chat.live = text;
+    app.chat.live_tick += 1;
+    let data = ui.global::<ChatData>();
+    data.set_live(app.chat.live.clone().into());
+    data.set_live_tick(app.chat.live_tick);
+}
+
+/// Копирует блок кода из ответа.
+pub fn copy_text(app: &App, ui: &AppWindow, index: usize) -> Result<()> {
+    if let Some(Entry::Code { code, .. }) = app.chat.entries.get(index) {
+        clipboard::copy(code)?;
+        view::status(ui, "Код скопирован");
+    }
+    Ok(())
+}
+
+pub fn toggle_secret(app: &mut App, index: usize) {
+    if let Some(Entry::Account { revealed, .. }) = app.chat.entries.get_mut(index) {
+        *revealed = !*revealed;
+    }
+}
+
+pub fn copy_secret(app: &App, ui: &AppWindow, account: u64) -> Result<()> {
+    let a = app.vault.account(account).ok_or_else(|| anyhow::anyhow!("аккаунт не найден"))?;
+    let pw = app.vault.effective_password(a).unwrap_or_default();
+    if pw.is_empty() {
+        anyhow::bail!("У этого аккаунта не задан пароль");
+    }
+    clipboard::copy_secret(&pw)?;
+    view::status(ui, format!("Пароль от {} скопирован. Буфер очистится через 30 секунд", a.service));
+    Ok(())
+}
+
+pub fn copy_code(app: &App, ui: &AppWindow, account: u64) -> Result<()> {
+    let a = app.vault.account(account).ok_or_else(|| anyhow::anyhow!("аккаунт не найден"))?;
+    let code = totp::code_at(&a.totp_secret, totp::unix_now()).ok_or_else(|| anyhow::anyhow!("ключ для кодов не читается"))?;
+    clipboard::copy_secret(&code)?;
+    view::status(ui, format!("Код для {} скопирован, действует ещё {} с", a.service, totp::seconds_left(totp::unix_now())));
+    Ok(())
+}
+
+pub fn apply(app: &mut App, proposal: u64, password: &str) -> Result<()> {
+    let Some(idx) = app.chat.proposals.iter().position(|p| p.id == proposal) else { return Ok(()) };
+    if !matches!(app.chat.proposals[idx].state, ProposalState::Pending) {
+        return Ok(());
+    }
+    let change = app.chat.proposals[idx].change.clone();
+    let before = app.vault.clone();
+    match change.apply(&mut app.vault, password, &util::now()) {
+        Ok(summary) => {
+            if let Err(e) = app.store.save(&mut app.vault) {
+                app.vault = before;
+                app.chat.proposals[idx].error = format!("Не удалось сохранить базу: {e:#}");
+                return Ok(());
+            }
+            let p = &mut app.chat.proposals[idx];
+            p.state = ProposalState::Applied(summary);
+            p.error.clear();
+            p.before = Some(before);
+            p.after_changes = app.vault.changes;
+        }
+        Err(e) => {
+            app.vault = before;
+            app.chat.proposals[idx].error = format!("{e:#}");
+        }
+    }
+    Ok(())
+}
+
+pub fn cancel(app: &mut App, proposal: u64) {
+    if let Some(p) = app.chat.proposals.iter_mut().find(|p| p.id == proposal) {
+        if matches!(p.state, ProposalState::Pending) {
+            p.state = ProposalState::Closed("Отменено, база не изменилась".into());
+            p.error.clear();
+        }
+    }
+}
+
+pub fn undo(app: &mut App, proposal: u64) -> Result<()> {
+    let Some(idx) = app.chat.proposals.iter().position(|p| p.id == proposal) else { return Ok(()) };
+    let p = &app.chat.proposals[idx];
+    if !matches!(p.state, ProposalState::Applied(_)) {
+        return Ok(());
+    }
+    if app.vault.changes != p.after_changes {
+        app.chat.proposals[idx].error = "После этого база ещё менялась: отмени изменение вручную в хранилище".into();
+        return Ok(());
+    }
+    let Some(before) = app.chat.proposals[idx].before.take() else { return Ok(()) };
+    let current = std::mem::replace(&mut app.vault, before);
+    if let Err(e) = app.store.save(&mut app.vault) {
+        let before = std::mem::replace(&mut app.vault, current);
+        app.chat.proposals[idx].before = Some(before);
+        app.chat.proposals[idx].error = format!("Не удалось сохранить базу: {e:#}");
+        return Ok(());
+    }
+    app.chat.proposals[idx].state = ProposalState::Closed("Изменение отменено".into());
+    Ok(())
+}

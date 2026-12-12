@@ -1,0 +1,357 @@
+// Тема Ключницы (тёмная и светлая) и общие маленькие компоненты: иконки, кнопки, плашки.
+// Все цвета интерфейса берутся отсюда. Theme.dark — выбранная тема, Theme.k — плавный переход между ними
+// (1 — тёмная, 0 — светлая): при переключении его ведёт таймер из src\main.rs, и цвета перетекают.
+
+export global Theme {
+    in-out property <bool> dark: true;
+    in-out property <float> k: 1;
+
+    pure function m(d: color, l: color) -> color {
+        d.mix(l, Theme.k)
+    }
+
+    out property <color> bg: Theme.m(#14161B, #F5F5F2);
+    out property <color> side: Theme.m(#181A20, #EDEDE8);
+    out property <color> list: Theme.m(#1A1C22, #F1F1ED);
+    out property <color> surface: Theme.m(#1D2027, #FFFFFF);
+    out property <color> raised: Theme.m(#2A2F3A, #E2E5EE);
+    out property <color> hover: Theme.m(#22252D, #E8E8E3);
+    out property <color> card-hover: Theme.m(#20232A, #F4F4F0);
+    out property <color> line: Theme.m(#262A32, #DEDED8);
+    out property <color> line2: Theme.m(#2C3039, #E3E3DE);
+    out property <color> line3: Theme.m(#3A3F4A, #C9C9C2);
+    out property <color> ink: Theme.m(#ECEDEF, #16171B);
+    out property <color> ink2: Theme.m(#D5D7DC, #33363C);
+    out property <color> sec: Theme.m(#A9ADB6, #595C64);
+    out property <color> dim: Theme.m(#6B6F79, #8C8F96);
+    out property <color> accent: Theme.m(#8FA8FF, #2F55D4);
+    out property <color> accent-bg: Theme.m(#1F2A4A, #E6ECFD);
+    out property <color> accent-ink: Theme.m(#C9D4F6, #1D3A9E);
+    out property <color> warn: Theme.m(#F5BE6A, #B66A00);
+    out property <color> warn-hover: Theme.m(#FFCB80, #9A5900);
+    out property <color> warn-bg: Theme.m(#3A2A10, #FCEFD6);
+    out property <color> warn-ink: Theme.m(#F5D08F, #6E3B04);
+    out property <color> warn-line: Theme.m(#5A4318, #EBC98A);
+    out property <color> primary-hover: Theme.m(#FFFFFF, #33363C);
+    out property <color> ok: Theme.m(#6FD9C4, #0B7A65);
+    out property <color> good: Theme.m(#3BCB8C, #1F9D6B);
+    out property <color> danger: Theme.m(#FF9B94, #C4372C);
+    out property <color> track: Theme.m(#2A2D35, #E2E2DC);
+    out property <color> overlay: Theme.m(#000000b8, #00000066);
+    out property <color> toast: Theme.m(#2A2F3A, #FFFFFF);
+    out property <color> selection: Theme.m(#3B4A7A, #BFD0FF);
+    // поле ввода темнее карточки, как утопленное
+    out property <color> field: Theme.m(#15171C, #F7F7F4);
+    out property <color> good-bg: Theme.m(#14322A, #E3F5EC);
+
+    // 12 цветов для профилей, категорий и аккаунтов. Порядок тот же, что в src\view.rs.
+    out property <[color]> pal-fg: Theme.k > 0.5
+        ? [#6FD9C4, #C1B3FF, #9DB4FF, #F5BE6A, #F59AC0, #C9CCD2, #8FD989, #FF9B94, #FFAD7A, #7FD3F5, #E3D96B, #E29BF2]
+        : [#0B6B5D, #5A3DC8, #2448C9, #8A4F00, #B0306A, #44474E, #2F7A28, #B3332B, #A84A12, #0F6A94, #7A6B00, #8E2FA6];
+    out property <string> mono: "Consolas";
+}
+
+// Контуры иконок в сетке 24×24, в стиле Tabler.
+export global Icons {
+    out property <string> key: "M4 15a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M10.8 12.2L19 4M16 7l3 3M14 9l2 2";
+    out property <string> search: "M4 11a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M20 20l-3.5 -3.5";
+    out property <string> plus: "M12 5v14M5 12h14";
+    out property <string> copy: "M10 8h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2zM16 8v-2a2 2 0 0 0 -2 -2h-8a2 2 0 0 0 -2 2v8a2 2 0 0 0 2 2h2";
+    out property <string> eye: "M2 12c0 0 3.5 -7 10 -7c6.5 0 10 7 10 7c0 0 -3.5 7 -10 7c-6.5 0 -10 -7 -10 -7zM9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0";
+    out property <string> eye-off: "M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.4 5.3c0.9 -0.2 1.7 -0.3 2.6 -0.3c6.5 0 10 7 10 7c-0.6 1.1 -1.4 2.2 -2.3 3.1M6.6 6.6c-2.8 1.8 -4.6 5.4 -4.6 5.4c0 0 3.5 7 10 7c1.9 0 3.5 -0.6 4.9 -1.4";
+    out property <string> edit: "M4 20h4l11 -11l-4 -4l-11 11v4z";
+    out property <string> alert: "M12 4l9 16h-18l9 -16zM12 10v4M12 17v0.5";
+    out property <string> link: "M10 14a4 4 0 0 0 5.7 0l3 -3a4 4 0 0 0 -5.7 -5.7l-1 1M14 10a4 4 0 0 0 -5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1 -1";
+    out property <string> upload: "M12 16v-12M7 9l5 -5l5 5M4 20h16";
+    out property <string> download: "M12 4v12M7 11l5 5l5 -5M4 20h16";
+    out property <string> check: "M5 12l5 5l9 -10";
+    out property <string> codes: "M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2zM8 10h1M11.5 10h1M15 10h1M8 14h1M11.5 14h1M15 14h1";
+    out property <string> dice: "M4 12a8 8 0 0 1 14 -5.3M20 12a8 8 0 0 1 -14 5.3M18 3v4h-4M6 21v-4h4";
+    out property <string> send: "M4 12l16 -8l-6 16l-2 -7l-8 -1z";
+    out property <string> sparkle:"M12 3l1.8 5.2l5.2 1.8l-5.2 1.8l-1.8 5.2l-1.8 -5.2l-5.2 -1.8l5.2 -1.8z";
+    out property <string> sun: "M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4l1.4 -1.4M17 7l1.4 -1.4";
+    out property <string> moon: "M12 3c-0.1 0.3 -0.1 0.7 -0.1 1a7 7 0 0 0 8.1 8c-0.5 4.5 -4.3 8 -9 8a9 9 0 0 1 0 -18c0.3 0 0.7 0 1 0z";
+    out property <string> trash:"M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7v-3h6v3";
+    out property <string> lock: "M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6a2 2 0 0 1 2 -2zM8 11v-3a4 4 0 1 1 8 0v3M12 15.5v2";
+    out property <string> shield: "M12 3l8 3v6c0 4.6 -3.4 8.3 -8 9c-4.6 -0.7 -8 -4.4 -8 -9v-6l8 -3zM9 12l2 2l4 -4";
+}
+
+export component Icon inherits Path {
+    in property <string> d;
+    in property <brush> tint: Theme.ink;
+    in property <length> size: 18px;
+    commands: root.d;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.tint;
+    stroke-width: 1.8px;
+    width: root.size;
+    height: root.size;
+}
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> primary;
+    in property <bool> flat;
+    in property <bool> warn;
+    in property <length> h: 40px;
+    callback clicked;
+    height: root.h;
+    border-radius: 10px;
+    // подсветка при наведении плавно проявляется; цвета берутся из темы без задержки
+    property <float> hv: ta.has-hover ? 1 : 0;
+    animate hv { duration: 120ms; }
+    background: root.primary ? Theme.primary-hover.mix(Theme.ink, root.hv)
+        : root.warn ? Theme.warn-hover.mix(Theme.warn, root.hv)
+        : Theme.hover.with-alpha(root.hv);
+    border-width: (root.primary || root.warn || root.flat) ? 0px : 1px;
+    border-color: Theme.line3;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => {
+        root.clicked();
+    }
+    HorizontalLayout {
+        padding-left: root.flat ? 8px : 14px;
+        padding-right: root.flat ? 8px : 14px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon {
+                d: root.icon;
+                tint: root.primary || root.warn ? Theme.bg : (root.flat ? Theme.accent : Theme.ink);
+                size: 17px;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.primary || root.warn ? Theme.bg : (root.flat ? Theme.accent : Theme.ink);
+            font-size: 14px;
+            font-weight: root.primary || root.warn ? 600 : 400;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component IconBtn inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> primary;
+    out property <bool> hovered: ta.has-hover;
+    callback clicked;
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+    property <float> hv: ta.has-hover ? 1 : 0;
+    animate hv { duration: 120ms; }
+    background: root.primary ? Theme.primary-hover.mix(Theme.ink, root.hv) : Theme.hover.with-alpha(root.hv);
+    border-width: root.primary ? 0px : 1px;
+    border-color: Theme.line3;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.clicked();
+    }
+    Icon {
+        d: root.icon;
+        tint: root.primary ? Theme.bg : Theme.ink;
+        size: 19px;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <color> fg;
+    in property <color> bg;
+    background: root.bg;
+    border-radius: 7px;
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        padding-top: 3px;
+        padding-bottom: 3px;
+        Text {
+            text: root.text;
+            color: root.fg;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Card inherits Rectangle {
+    background: Theme.surface;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.line2;
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.line2;
+}
+
+// Поле ввода Ключницы: темнее карточки, рамка подсвечивается при фокусе.
+// Длинный текст прокручивается за курсором, как в обычном поле.
+export component Input inherits Rectangle {
+    in property <string> placeholder;
+    in property <bool> secret;
+    in property <length> font-size: 15px;
+    in-out property <string> text;
+    callback accepted();
+    callback edited(string);
+    height: 40px;
+    border-radius: 9px;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: ti.has-focus ? Theme.accent : (ta.has-hover ? Theme.line3 : Theme.line2);
+    forward-focus: ti;
+    accessible-role: text-input;
+    accessible-placeholder-text: root.placeholder;
+    accessible-value: root.secret ? "" : root.text;
+    accessible-action-set-value(v) => {
+        root.text = v;
+        root.edited(v);
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            ti.focus();
+        }
+    }
+    Rectangle {
+        x: 12px;
+        width: parent.width - 24px;
+        clip: true;
+        if root.text == "": Text {
+            x: 0;
+            width: parent.width;
+            height: parent.height;
+            text: root.placeholder;
+            color: Theme.dim;
+            font-size: root.font-size;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        ti := TextInput {
+            property <length> scroll;
+            x: min(0px, max(parent.width - self.width, self.scroll));
+            width: max(parent.width, self.preferred-width + 2px);
+            height: parent.height;
+            text <=> root.text;
+            font-size: root.font-size;
+            color: Theme.ink;
+            vertical-alignment: center;
+            single-line: true;
+            input-type: root.secret ? InputType.password : InputType.text;
+            selection-background-color: Theme.selection;
+            selection-foreground-color: Theme.ink;
+            accessible-role: none;
+            accepted => {
+                root.accepted();
+            }
+            edited => {
+                root.edited(self.text);
+            }
+            cursor-position-changed(pos) => {
+                if (pos.x + self.scroll < 0px) {
+                    self.scroll = -pos.x;
+                } else if (pos.x + self.scroll > parent.width - 2px) {
+                    self.scroll = parent.width - 2px - pos.x;
+                }
+            }
+        }
+    }
+    public function focus-field() {
+        ti.focus();
+    }
+}
+
+// Поле с подписью сверху.
+export component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> placeholder;
+    in property <bool> secret: true;
+    in-out property <string> text;
+    callback accepted();
+    spacing: 6px;
+    Text {
+        text: root.label;
+        color: Theme.sec;
+        font-size: 14px;
+    }
+    inp := Input {
+        text <=> root.text;
+        placeholder: root.placeholder;
+        secret: root.secret;
+        font-size: 16px;
+        height: 42px;
+        accepted => {
+            root.accepted();
+        }
+    }
+    public function focus-field() {
+        inp.focus-field();
+    }
+}
+
+// Переключатель разделов: одна дорожка, выбранный раздел подсвечен.
+export component Segmented inherits Rectangle {
+    in property <[string]> items;
+    in-out property <int> current;
+    callback picked(int);
+    height: 40px;
+    border-radius: 10px;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: Theme.line2;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        for item[i] in root.items: Rectangle {
+            border-radius: 8px;
+            background: root.current == i ? Theme.raised : (sta.has-hover ? Theme.hover : transparent);
+            animate background { duration: 150ms; }
+            accessible-role: tab;
+            accessible-label: item;
+            accessible-action-default => {
+                root.current = i;
+                root.picked(i);
+            }
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: item;
+                color: root.current == i ? Theme.ink : Theme.sec;
+                font-size: 14px;
+                font-weight: root.current == i ? 500 : 400;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            sta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.current = i;
+                    root.picked(i);
+                }
+            }
+        }
+    }
+}

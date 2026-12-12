@@ -1,0 +1,668 @@
+// Вкладка «Главная»: одна строка поиска по всей базе и сводка, что требует внимания.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons, Icon, Btn, Chip, Card, Divider } from "theme.slint";
+
+export struct PersonTile {
+    id: int,
+    name: string,
+    initial: string,
+    line: string,
+    fg: color,
+    bg: color,
+    add: bool,
+    filler: bool,
+    me: bool,
+}
+
+export struct TileRow {
+    items: [PersonTile],
+}
+
+export struct AttentionItem {
+    title: string,
+    sub: string,
+    warn: bool,
+    person-id: int,
+    category-id: int,
+    account-id: int,
+}
+
+export struct SharedProgress {
+    title: string,
+    ver: string,
+    line: string,
+    ratio: float,
+    complete: bool,
+    person-id: int,
+    category-id: int,
+}
+
+export struct RecentItem {
+    title: string,
+    date: string,
+    person-id: int,
+    account-id: int,
+}
+
+export struct SearchResult {
+    id: int,
+    person-id: int,
+    name: string,
+    owner: string,
+    login: string,
+    initial: string,
+    chip: string,
+    chip-fg: color,
+    chip-bg: color,
+    logo-fg: color,
+    logo-bg: color,
+    has-totp: bool,
+    code: string,
+}
+
+export global HomeData {
+    in property <[TileRow]> people-rows;
+    in property <[AttentionItem]> attention;
+    in property <[SharedProgress]> shared;
+    in property <[RecentItem]> recent;
+    in property <[SearchResult]> results;
+    in property <[string]> hints;
+    in property <string> result-line;
+    in property <int> totp-secs: 30;
+    in-out property <string> query;
+    callback query-edited(string);
+    callback accepted();
+    callback ask();
+    callback open-account(int, int);
+    callback open-filter(int, int, int);
+    callback copy-password(int);
+    callback copy-code(int);
+}
+
+component PersonTileView inherits Rectangle {
+    in property <PersonTile> tile;
+    callback add();
+    min-height: 96px;
+    border-radius: 16px;
+    background: root.tile.filler || root.tile.add ? transparent : (ta.has-hover ? Theme.card-hover : Theme.surface);
+    border-width: root.tile.filler ? 0px : 1px;
+    border-color: root.tile.add ? Theme.line3 : Theme.line2;
+    if !root.tile.filler: HorizontalLayout {
+        padding: 20px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 56px;
+                height: 56px;
+                border-radius: 28px;
+                background: root.tile.add ? transparent : root.tile.bg;
+                border-width: root.tile.add ? 1px : 2px;
+                border-color: root.tile.add ? Theme.line3 : root.tile.fg;
+                if !root.tile.add: Text {
+                    text: root.tile.initial;
+                    color: root.tile.fg;
+                    font-size: 22px;
+                    font-weight: 600;
+                }
+                if root.tile.add: Icon {
+                    d: Icons.plus;
+                    tint: Theme.ink;
+                    size: 22px;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.tile.name;
+                color: Theme.ink;
+                font-size: root.tile.add ? 17px : 20px;
+                font-weight: root.tile.add ? 500 : 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.tile.line;
+                color: Theme.sec;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+        }
+    }
+    ta := TouchArea {
+        enabled: !root.tile.filler;
+        mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => {
+            if (root.tile.add) {
+                root.add();
+            } else {
+                HomeData.open-filter(root.tile.id, 0, 0);
+            }
+        }
+    }
+}
+
+component ResultCard inherits Rectangle {
+    in property <SearchResult> res;
+    background: ta.has-hover ? Theme.card-hover : Theme.surface;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.line2;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            HomeData.open-account(root.res.person-id, root.res.id);
+        }
+    }
+    HorizontalLayout {
+        padding: 14px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 44px;
+                height: 44px;
+                border-radius: 12px;
+                background: root.res.logo-bg;
+                Text {
+                    text: root.res.initial;
+                    color: root.res.logo-fg;
+                    font-size: 17px;
+                    font-weight: 600;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: root.res.name;
+                    color: Theme.ink;
+                    font-size: 16px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: "· " + root.res.owner;
+                    color: Theme.sec;
+                    font-size: 16px;
+                }
+            }
+            Text {
+                text: root.res.login;
+                color: Theme.sec;
+                font-size: 14px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Chip {
+                text: root.res.chip;
+                fg: root.res.chip-fg;
+                bg: root.res.chip-bg;
+            }
+        }
+        if root.res.has-totp: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Btn {
+                text: "\{root.res.code}  ·  \{HomeData.totp-secs} с";
+                h: 44px;
+                clicked => {
+                    HomeData.copy-code(root.res.id);
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Btn {
+                text: "Копировать пароль";
+                icon: Icons.copy;
+                h: 44px;
+                clicked => {
+                    HomeData.copy-password(root.res.id);
+                }
+            }
+        }
+    }
+}
+
+component AttentionRow inherits Rectangle {
+    in property <AttentionItem> item;
+    in property <bool> last;
+    min-height: 66px;
+    VerticalLayout {
+        HorizontalLayout {
+            padding-top: 12px;
+            padding-bottom: 12px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: root.item.warn ? Theme.warn : Theme.accent;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.item.title;
+                    color: Theme.ink;
+                    font-weight: 500;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.item.sub;
+                    color: Theme.sec;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Btn {
+                    text: "Показать";
+                    h: 40px;
+                    clicked => {
+                        HomeData.open-filter(root.item.person-id, root.item.category-id, root.item.account-id);
+                    }
+                }
+            }
+        }
+        if !root.last: Divider { }
+    }
+}
+
+export component HomeView inherits Rectangle {
+    // плавное появление при переходе на вкладку
+    property <float> appear: 0;
+    animate appear { duration: 200ms; easing: ease-out; }
+    init => {
+        self.appear = 1;
+    }
+    opacity: root.appear;
+    callback add-person();
+    callback add-account();
+    callback add-category();
+    callback import-excel();
+    callback export-excel();
+
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+            padding-top: 44px;
+            padding-bottom: 40px;
+            HorizontalLayout {
+                alignment: center;
+                VerticalLayout {
+                    width: min(1184px, root.width - 56px);
+                    spacing: 28px;
+
+                    // ---------- строка поиска ----------
+                    HorizontalLayout {
+                        alignment: center;
+                        VerticalLayout {
+                            width: min(860px, root.width - 56px);
+                            spacing: 14px;
+                            Text {
+                                text: "Что ищем?";
+                                font-size: 40px;
+                                font-weight: 600;
+                                color: Theme.ink;
+                            }
+                            Text {
+                                text: "Сервис, логин, профиль или вопрос. Поиск срабатывает сразу, а вопрос уходит ассистенту.";
+                                color: Theme.sec;
+                                font-size: 16px;
+                                wrap: word-wrap;
+                            }
+                            Rectangle {
+                                height: 64px;
+                                border-radius: 16px;
+                                background: Theme.surface;
+                                border-width: 1px;
+                                border-color: input.has-focus ? Theme.accent : Theme.line3;
+                                HorizontalLayout {
+                                    padding-left: 20px;
+                                    padding-right: 8px;
+                                    spacing: 14px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Icon {
+                                            d: Icons.search;
+                                            tint: Theme.sec;
+                                            size: 22px;
+                                        }
+                                    }
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        input := TextInput {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text <=> HomeData.query;
+                                            font-size: 20px;
+                                            color: Theme.ink;
+                                            selection-background-color: Theme.selection;
+                                            vertical-alignment: center;
+                                            single-line: true;
+                                            edited => {
+                                                HomeData.query-edited(self.text);
+                                            }
+                                            accepted => {
+                                                HomeData.accepted();
+                                            }
+                                        }
+                                        if HomeData.query == "": Text {
+                                            x: 0;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: "Например: почта рабочий";
+                                            color: Theme.dim;
+                                            font-size: 20px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 0;
+                                        Btn {
+                                            text: "Спросить";
+                                            icon: Icons.sparkle;
+                                            primary: true;
+                                            h: 48px;
+                                            clicked => {
+                                                HomeData.ask();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                for h in HomeData.hints: Rectangle {
+                                    height: 36px;
+                                    border-radius: 18px;
+                                    border-width: 1px;
+                                    border-color: Theme.line3;
+                                    background: hta.has-hover ? Theme.hover : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        Text {
+                                            text: h;
+                                            color: Theme.ink2;
+                                            font-size: 14px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    hta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            HomeData.query = h;
+                                            HomeData.query-edited(h);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---------- результаты поиска ----------
+                    if HomeData.query != "": HorizontalLayout {
+                        alignment: center;
+                        VerticalLayout {
+                            width: min(860px, root.width - 56px);
+                            spacing: 8px;
+                            Text {
+                                text: HomeData.result-line;
+                                color: Theme.sec;
+                                font-size: 14px;
+                            }
+                            for r in HomeData.results: ResultCard {
+                                res: r;
+                            }
+                            Rectangle {
+                                height: 52px;
+                                border-radius: 14px;
+                                border-width: 1px;
+                                border-color: Theme.line3;
+                                background: ata.has-hover ? Theme.hover : transparent;
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Icon {
+                                            d: Icons.sparkle;
+                                            tint: Theme.sec;
+                                            size: 18px;
+                                        }
+                                    }
+                                    Text {
+                                        text: "Спросить ассистента: «" + HomeData.query + "»";
+                                        color: Theme.ink2;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                }
+                                ata := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        HomeData.ask();
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Btn {
+                                    text: "Очистить и вернуться на главную";
+                                    flat: true;
+                                    h: 40px;
+                                    clicked => {
+                                        HomeData.query = "";
+                                        HomeData.query-edited("");
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---------- сводка ----------
+                    if HomeData.query == "": VerticalLayout {
+                        spacing: 20px;
+                        for tr in HomeData.people-rows: HorizontalLayout {
+                            spacing: 16px;
+                            for t in tr.items: PersonTileView {
+                                tile: t;
+                                horizontal-stretch: 1;
+                                add => {
+                                    root.add-person();
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 16px;
+                            alignment: stretch;
+                            Card {
+                                horizontal-stretch: 1;
+                                VerticalLayout {
+                                    padding: 20px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Требует внимания";
+                                        font-size: 18px;
+                                        font-weight: 600;
+                                        color: Theme.ink;
+                                    }
+                                    for it[i] in HomeData.attention: AttentionRow {
+                                        item: it;
+                                        last: i == HomeData.attention.length - 1;
+                                    }
+                                    if HomeData.attention.length == 0: HorizontalLayout {
+                                        padding-top: 14px;
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            alignment: start;
+                                            Icon {
+                                                d: Icons.check;
+                                                tint: Theme.good;
+                                                size: 20px;
+                                            }
+                                        }
+                                        Text {
+                                            text: "Всё в порядке: старых версий, кончающихся кодов и давно не менявшихся паролей нет.";
+                                            color: Theme.sec;
+                                            wrap: word-wrap;
+                                            horizontal-stretch: 1;
+                                        }
+                                    }
+                                }
+                            }
+                            Card {
+                                horizontal-stretch: 1;
+                                VerticalLayout {
+                                    padding: 20px;
+                                    spacing: 14px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Общие пароли";
+                                        font-size: 18px;
+                                        font-weight: 600;
+                                        color: Theme.ink;
+                                    }
+                                    if HomeData.shared.length == 0: Text {
+                                        text: "Общих паролей пока нет. Их задают на карточках категорий в хранилище.";
+                                        color: Theme.sec;
+                                        wrap: word-wrap;
+                                    }
+                                    for s in HomeData.shared: Rectangle {
+                                        VerticalLayout {
+                                            spacing: 8px;
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                Text {
+                                                    text: s.title;
+                                                    color: Theme.ink;
+                                                    font-weight: 500;
+                                                    horizontal-stretch: 1;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: s.ver + " · " + s.line;
+                                                    color: s.complete ? Theme.ok : Theme.warn;
+                                                    font-size: 14px;
+                                                }
+                                            }
+                                            Rectangle {
+                                                height: 8px;
+                                                border-radius: 4px;
+                                                background: Theme.track;
+                                                Rectangle {
+                                                    x: 0;
+                                                    width: parent.width * s.ratio;
+                                                    height: 8px;
+                                                    border-radius: 4px;
+                                                    background: s.complete ? Theme.good : Theme.warn;
+                                                }
+                                            }
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                HomeData.open-filter(s.person-id, s.category-id, 0);
+                                            }
+                                        }
+                                    }
+                                    Divider { }
+                                    Text {
+                                        text: "Недавние изменения";
+                                        color: Theme.sec;
+                                        font-size: 14px;
+                                    }
+                                    if HomeData.recent.length == 0: Text {
+                                        text: "Пока ничего не менялось.";
+                                        color: Theme.sec;
+                                    }
+                                    for r in HomeData.recent: Rectangle {
+                                        HorizontalLayout {
+                                            spacing: 12px;
+                                            Text {
+                                                text: r.title;
+                                                color: Theme.ink;
+                                                horizontal-stretch: 1;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: r.date;
+                                                color: Theme.sec;
+                                                font-size: 14px;
+                                            }
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                HomeData.open-account(r.person-id, r.account-id);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Btn {
+                                text: "Добавить аккаунт";
+                                icon: Icons.plus;
+                                h: 44px;
+                                clicked => {
+                                    root.add-account();
+                                }
+                            }
+                            Btn {
+                                text: "Новая категория";
+                                icon: Icons.plus;
+                                h: 44px;
+                                clicked => {
+                                    root.add-category();
+                                }
+                            }
+                            Btn {
+                                text: "Импорт из Excel";
+                                icon: Icons.upload;
+                                h: 44px;
+                                clicked => {
+                                    root.import-excel();
+                                }
+                            }
+                            Btn {
+                                text: "Экспорт в Excel";
+                                icon: Icons.download;
+                                h: 44px;
+                                clicked => {
+                                    root.export-excel();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
