@@ -19,12 +19,12 @@ try {
     $exe = Join-Path $app 'Ключница.exe'
     Copy-Item (Join-Path $root 'target\release\kluchnitsa.exe') $exe
     & (Join-Path $PSScriptRoot 'set-icon.ps1') -Exe $exe -Ico (Join-Path $root 'assets\app.ico')
+    # один файл: команды cmd и внутри код PowerShell для загрузки модели
     Copy-Item (Join-Path $PSScriptRoot 'download-model.cmd') (Join-Path $app 'скачать-модель.cmd')
-    Copy-Item (Join-Path $PSScriptRoot 'fetch-ai.ps1') (Join-Path $app 'fetch-ai.ps1')
     Copy-Item (Join-Path $root 'LICENSE') (Join-Path $app 'LICENSE.txt')
 
     $llama = Join-Path $root 'llama'
-    if (-not (Test-Path (Join-Path $llama 'llama-server.exe'))) { throw 'Нет движка в llama: сначала .\scripts\fetch-ai.ps1' }
+    if (-not (Test-Path (Join-Path $llama 'llama-server.exe'))) { throw 'Нет движка в llama: сначала .\scripts\download-model.cmd .' }
     Copy-Item (Join-Path $llama '*') (Join-Path $app 'llama') -Recurse
     Copy-Item (Join-Path $root 'assets\licenses\llama.cpp-LICENSE.txt') (Join-Path $app 'llama\LICENSE-llama.cpp.txt')
     Copy-Item (Join-Path $root 'assets\model-readme.txt') (Join-Path $app 'model\ПРОЧТИ.txt')
