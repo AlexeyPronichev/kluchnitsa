@@ -102,6 +102,28 @@ pub fn wait_ready(port: u16, limit: Duration) -> Result<()> {
     }
 }
 
+/// Модель зациклилась: последние абзацы повторяются подряд. Возвращает место, где начинаются повторы.
+fn loop_start(text: &str) -> Option<usize> {
+    const TIMES: usize = 4;
+    let mut parts: Vec<(usize, &str)> = Vec::new();
+    let mut at = 0;
+    for part in text.split_inclusive("\n\n") {
+        if part.ends_with("\n\n") && !part.trim().is_empty() {
+            parts.push((at, part.trim()));
+        }
+        at += part.len();
+    }
+    for period in 1..=3 {
+        let Some(first) = parts.len().checked_sub(period * TIMES) else { break };
+        let tail = &parts[first..];
+        let size: usize = tail[..period].iter().map(|p| p.1.chars().count()).sum();
+        if size >= 40 && (period..tail.len()).all(|i| tail[i].1 == tail[i - period].1) {
+            return Some(tail[period].0);
+        }
+    }
+    None
+}
+
 /// Запрос к модели; ответ приходит по частям: `on_text` получает весь текст, написанный к этому моменту.
 /// Вызовы инструментов собираются из кусочков. Возвращает ответ в том же виде, что и `chat`.
 pub fn chat_stream(port: u16, body: &Value, mut on_text: impl FnMut(&str)) -> Result<Value> {
@@ -189,6 +211,11 @@ pub fn chat_stream(port: u16, body: &Value, mut on_text: impl FnMut(&str)) -> Re
             if let Some(t) = delta["content"].as_str() {
                 if !t.is_empty() {
                     content.push_str(t);
+                    if let Some(end) = content.ends_with('\n').then(|| loop_start(&content)).flatten() {
+                        content.truncate(end);
+                        done = true;
+                        break;
+                    }
                     on_text(&content);
                 }
             }
@@ -321,6 +348,17 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn endless_repeats_are_cut() {
+        let start = "Готово, вот ответ.\n\n";
+        let part = "---\n\nПонял, что нужно было просто подтвердить, сделано!\n\n";
+        let looped = format!("{start}{}", part.repeat(4));
+        let end = loop_start(&looped).expect("повторы найдены");
+        assert_eq!(&looped[..end], format!("{start}{part}"));
+        assert_eq!(loop_start(&format!("{start}{}", part.repeat(3))), None);
+        assert_eq!(loop_start("да\n\nда\n\nда\n\nда\n\nда\n\n"), None, "короткие повторы не считаются");
+    }
 
     #[test]
     fn parses_plain_and_chunked() {

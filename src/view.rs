@@ -92,15 +92,20 @@ pub(crate) fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
 
 /// Поиск: все слова запроса должны найтись в сервисе, адресе, логине, привязке или заметке.
 pub fn matches(a: &Account, query: &str) -> bool {
-    let hay = format!("{} {} {} {} {}", a.service, a.url, a.login, a.bind, a.note);
+    let hay = format!("{} {} {} {} {} {}", a.kind_words(), a.service, a.url, a.login, a.bind, a.note);
     crate::search::matches(&hay, query)
 }
 
-/// Плашка справа от аккаунта: версия общего пароля, «старый» или «свой».
+/// Плашка справа от записи: версия общего пароля, «старый», «свой» или число ключей.
 pub(crate) fn chip_for(v: &crate::model::Vault, a: &Account) -> (String, Color, Color) {
     let Some(c) = v.category(a.category_id) else {
         return ("свой".to_string(), fg(5), bg(5));
     };
+    if a.is_key() {
+        let n = a.keys.len();
+        let text = if n == 1 { "ключ".to_string() } else { format!("{n} {}", util::plural(n, "ключ", "ключа", "ключей")) };
+        return (text, fg(c.color), bg(c.color));
+    }
     if c.kind == CategoryKind::Shared {
         match (v.account_version(a), v.latest_version(a.person_id, a.category_id)) {
             (Some(cur), Some(latest)) if cur < latest => (format!("v{cur} · старый"), warn_fg(), warn_bg()),
@@ -163,7 +168,12 @@ pub fn refresh(app: &mut App, ui: &AppWindow) {
 
     let mut cards = Vec::new();
     for c in v.categories.iter().filter(|c| c.kind == CategoryKind::Shared) {
-        let accs: Vec<&&Account> = mine.iter().filter(|a| a.category_id == c.id).collect();
+        let accs: Vec<&&Account> = mine.iter().filter(|a| a.category_id == c.id && !a.is_key()).collect();
+        // в категории одни ключи: общий пароль ей не нужен
+        let only_keys = accs.is_empty() && mine.iter().any(|a| a.category_id == c.id);
+        if only_keys && v.latest_version(person, c.id).is_none() {
+            continue;
+        }
         match v.latest_version(person, c.id) {
             Some(latest) => {
                 let total = accs.len();
@@ -245,7 +255,14 @@ pub fn refresh(app: &mut App, ui: &AppWindow) {
         if rows.is_empty() {
             continue;
         }
-        let sub = if c.kind == CategoryKind::Shared { "общий пароль" } else { "свой пароль у каждого" };
+        let only_keys = visible.iter().filter(|a| a.category_id == c.id).all(|a| a.is_key());
+        let sub = if only_keys {
+            "ключи"
+        } else if c.kind == CategoryKind::Shared {
+            "общий пароль"
+        } else {
+            "свой пароль у каждого"
+        };
         groups.push(AccountGroup { name: c.name.clone().into(), sub: sub.into(), rows: model(rows) });
     }
     ui.set_list_empty(groups.is_empty());
@@ -345,6 +362,8 @@ fn detail(app: &App) -> Detail {
         logo_bg: bg(account_color(v, a)),
         updated: util::human_date(&a.updated).into(),
         login: a.login.clone().into(),
+        is_key: a.is_key(),
+        keys: model(a.keys.iter().map(|k| if app.shown { k.into() } else { HIDDEN.into() }).collect()),
         share_line: share_line.into(),
         bind: a.bind.clone().into(),
         note: a.note.clone().into(),

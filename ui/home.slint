@@ -59,6 +59,8 @@ export struct SearchResult {
     logo-bg: color,
     has-totp: bool,
     code: string,
+    // «Копировать пароль» или «Копировать ключ»
+    copy-label: string,
 }
 
 export global HomeData {
@@ -226,7 +228,7 @@ component ResultCard inherits Rectangle {
             alignment: center;
             horizontal-stretch: 0;
             Btn {
-                text: "Копировать пароль";
+                text: root.res.copy-label;
                 icon: Icons.copy;
                 h: 44px;
                 clicked => {
@@ -628,7 +630,7 @@ export component HomeView inherits Rectangle {
                             spacing: 10px;
                             alignment: start;
                             Btn {
-                                text: "Добавить аккаунт";
+                                text: "Добавить аккаунт или ключ";
                                 icon: Icons.plus;
                                 h: 44px;
                                 clicked => {

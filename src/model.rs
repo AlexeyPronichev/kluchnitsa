@@ -72,12 +72,42 @@ pub struct Account {
     /// Ключ для кодов из приложения-аутентификатора (base32).
     pub totp_secret: String,
     pub backup_codes: Vec<BackupCode>,
+    /// Ключи активации и лицензии. Если они есть, это запись с ключами: пароля у неё нет.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
     pub created: String,
     pub updated: String,
     /// Когда последний раз меняли свой пароль (для общего пароля смотрим дату версии).
     pub password_changed: String,
     /// Свой цвет значка; если не задан, берётся цвет категории.
     pub color: Option<u8>,
+}
+
+impl Account {
+    /// Запись с ключами, а не аккаунт с паролем.
+    pub fn is_key(&self) -> bool {
+        !self.keys.is_empty()
+    }
+
+    /// Слова, по которым запись с ключами находится в поиске. Сами ключи в поиск не попадают.
+    pub fn kind_words(&self) -> &'static str {
+        if self.is_key() {
+            "ключ лицензия"
+        } else {
+            ""
+        }
+    }
+}
+
+/// Ключи из текста: каждый с новой строки. Пустые строки и повторы пропускаются.
+pub fn parse_keys(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if !out.iter().any(|k| k == line) {
+            out.push(line.to_string());
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,7 +233,7 @@ impl Vault {
 
     /// Версия общего пароля, на которой аккаунт (для категорий с общим паролем).
     pub fn account_version(&self, a: &Account) -> Option<u32> {
-        if !self.is_shared_category(a.category_id) {
+        if a.is_key() || !self.is_shared_category(a.category_id) {
             return None;
         }
         a.shared_version.or_else(|| self.latest_version(a.person_id, a.category_id))
@@ -211,6 +241,9 @@ impl Vault {
 
     /// Пароль, которым на самом деле входят в аккаунт.
     pub fn effective_password(&self, a: &Account) -> Option<String> {
+        if a.is_key() {
+            return None;
+        }
         if self.is_shared_category(a.category_id) {
             let v = self.account_version(a)?;
             self.shared_version_password(a.person_id, a.category_id, v).map(str::to_string)
@@ -226,6 +259,9 @@ impl Vault {
 
     /// Когда в последний раз менялся пароль, которым входят в аккаунт.
     pub fn password_since(&self, a: &Account) -> String {
+        if a.is_key() {
+            return String::new();
+        }
         if self.is_shared_category(a.category_id) {
             return self
                 .account_version(a)
@@ -319,6 +355,34 @@ mod tests {
         let a = v.account(id).unwrap().clone();
         assert_eq!(v.effective_password(&a).as_deref(), Some("own"));
         assert!(!v.is_old(&a));
+    }
+
+    #[test]
+    fn key_record_has_no_password_even_in_shared_category() {
+        let (mut v, me, trusted) = vault_with_shared();
+        let id = v.alloc_id();
+        v.accounts.push(Account { id, person_id: me, category_id: trusted, service: "Антивирус".into(), keys: vec!["AAAA-1111".into()], created: "2020-01-01T10:00:00+03:00".into(), ..Default::default() });
+        let a = v.account(id).unwrap();
+        assert!(a.is_key());
+        assert_eq!(v.effective_password(a), None);
+        assert_eq!(v.account_version(a), None);
+        assert!(!v.is_old(a));
+        assert_eq!(v.password_since(a), "");
+    }
+
+    #[test]
+    fn keys_are_saved_only_when_present() {
+        let plain = serde_json::to_string(&Account::default()).unwrap();
+        assert!(!plain.contains("keys"), "обычная запись не меняет вид файла");
+        let key = Account { keys: vec!["AAAA-1111".into()], ..Default::default() };
+        let back: Account = serde_json::from_str(&serde_json::to_string(&key).unwrap()).unwrap();
+        assert_eq!(back.keys, key.keys);
+    }
+
+    #[test]
+    fn keys_are_read_one_per_line() {
+        assert_eq!(parse_keys(" AAAA-1111 \r\n\nBB, B;2\nAAAA-1111\n"), vec!["AAAA-1111", "BB, B;2"]);
+        assert!(parse_keys(" \n ").is_empty());
     }
 
     #[test]

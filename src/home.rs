@@ -42,16 +42,17 @@ fn people_rows(v: &Vault) -> slint::ModelRc<TileRow> {
         .enumerate()
         .map(|(i, p)| {
             let accs: Vec<&Account> = v.accounts.iter().filter(|a| a.person_id == p.id).collect();
-            let n = accs.len();
+            let keys = accs.iter().filter(|a| a.is_key()).count();
+            let count = util::count_records(accs.len() - keys, keys);
             let last = accs
                 .iter()
                 .filter_map(|a| util::parse_time(&a.updated).map(|t| (t, a.updated.clone())))
                 .max_by_key(|(t, _)| *t)
                 .map(|(_, s)| s);
-            let line = match (n, last) {
-                (0, _) => "Пока нет аккаунтов".to_string(),
-                (n, Some(l)) => format!("{n} {} · изменения {}", util::plural(n, "аккаунт", "аккаунта", "аккаунтов"), util::short_date(&l)),
-                (n, None) => format!("{n} {}", util::plural(n, "аккаунт", "аккаунта", "аккаунтов")),
+            let line = match last {
+                _ if accs.is_empty() => "Пока нет аккаунтов".to_string(),
+                Some(l) => format!("{count} · изменения {}", util::short_date(&l)),
+                None => count,
             };
             PersonTile {
                 id: p.id as i32,
@@ -108,7 +109,7 @@ fn attention(v: &Vault) -> Vec<AttentionItem> {
     // Старые версии общих паролей и незаданные общие пароли.
     for p in &v.people {
         for c in &shared_cats {
-            let accs = sorted_by_service(v.accounts.iter().filter(|a| a.person_id == p.id && a.category_id == c.id).collect());
+            let accs = sorted_by_service(v.accounts.iter().filter(|a| a.person_id == p.id && a.category_id == c.id && !a.is_key()).collect());
             let latest = v.latest_version(p.id, c.id);
             let old: Vec<&Account> = accs.iter().copied().filter(|a| v.is_old(a)).collect();
             if let (Some(latest), Some(first_old)) = (latest, old.first()) {
@@ -219,7 +220,7 @@ fn shared_progress(v: &Vault) -> Vec<SharedProgress> {
     for p in &v.people {
         for c in v.categories.iter().filter(|c| c.kind == CategoryKind::Shared) {
             let Some(latest) = v.latest_version(p.id, c.id) else { continue };
-            let accs: Vec<&Account> = v.accounts.iter().filter(|a| a.person_id == p.id && a.category_id == c.id).collect();
+            let accs: Vec<&Account> = v.accounts.iter().filter(|a| a.person_id == p.id && a.category_id == c.id && !a.is_key()).collect();
             let total = accs.len();
             let ok = accs.iter().filter(|a| v.account_version(a) == Some(latest)).count();
             let line = if total == 0 {
@@ -294,7 +295,7 @@ fn results(app: &App) -> (Vec<SearchResult>, String) {
         .filter(|a| {
             let person = v.person(a.person_id).map(|p| p.name.as_str()).unwrap_or("");
             let cat = v.category(a.category_id).map(|c| c.name.as_str()).unwrap_or("");
-            let hay = format!("{} {} {} {} {} {} {}", a.service, a.url, a.login, a.bind, a.note, person, cat);
+            let hay = format!("{} {} {} {} {} {} {} {}", a.kind_words(), a.service, a.url, a.login, a.bind, a.note, person, cat);
             search::matches(&hay, query)
         })
         .collect();
@@ -325,6 +326,12 @@ fn results(app: &App) -> (Vec<SearchResult>, String) {
                 logo_fg: fg(color),
                 logo_bg: bg(color),
                 has_totp: !code.is_empty(),
+                copy_label: match a.keys.len() {
+                    0 => "Копировать пароль",
+                    1 => "Копировать ключ",
+                    _ => "Копировать ключи",
+                }
+                .into(),
                 code: code.into(),
             }
         })
@@ -356,6 +363,17 @@ mod tests {
         assert!(titles.iter().any(|t| t.contains("Ozon и VK на старом пароле «Доверенные»")), "{titles:?}");
         assert!(titles.iter().any(|t| t.contains("У Steam осталось 2 резервных кода")), "{titles:?}");
         assert!(titles.iter().any(|t| t.contains("(Семейный)")), "{titles:?}");
+    }
+
+    #[test]
+    fn key_records_do_not_ask_for_password() {
+        let mut v = demo::vault();
+        let family = v.find_person_by_name("Семейный").unwrap();
+        let trusted = v.find_category_by_name("Доверенные").unwrap();
+        let before = attention(&v).len();
+        let id = v.alloc_id();
+        v.accounts.push(Account { id, person_id: family, category_id: trusted, service: "Антивирус".into(), keys: vec!["AAAA-1111".into()], created: "2015-01-01T10:00:00+03:00".into(), ..Default::default() });
+        assert_eq!(attention(&v).len(), before);
     }
 
     #[test]

@@ -52,6 +52,16 @@ pub fn plural<'a>(n: usize, one: &'a str, few: &'a str, many: &'a str) -> &'a st
     }
 }
 
+/// «5 аккаунтов», а если среди них есть записи с ключами — «7 записей». Коротко: строка стоит на плитке профиля.
+pub fn count_records(accounts: usize, keys: usize) -> String {
+    let n = accounts + keys;
+    if keys == 0 {
+        format!("{n} {}", plural(n, "аккаунт", "аккаунта", "аккаунтов"))
+    } else {
+        format!("{n} {}", plural(n, "запись", "записи", "записей"))
+    }
+}
+
 /// «Ozon и VK», «Ozon, VK и Авито», «Ozon, VK, Авито и ещё 2».
 pub fn join_names(names: &[String]) -> String {
     match names.len() {
@@ -125,6 +135,9 @@ mod tests {
         assert_eq!(years(5), "5 лет");
         assert_eq!(years(11), "11 лет");
         assert_eq!(years(21), "21 год");
+        assert_eq!(count_records(5, 0), "5 аккаунтов");
+        assert_eq!(count_records(2, 1), "3 записи");
+        assert_eq!(count_records(0, 1), "1 запись");
         let names = |v: &[&str]| join_names(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(names(&["Ozon", "VK"]), "Ozon и VK");
         assert_eq!(names(&["a", "b", "c", "d", "e"]), "a, b, c и ещё 2");

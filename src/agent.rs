@@ -4,7 +4,7 @@
 use anyhow::Result;
 use serde_json::{json, Value};
 
-use crate::changes::Change;
+use crate::changes::{Change, Place};
 use crate::model::{Account, CategoryKind, Vault};
 use crate::{llm, search, util};
 
@@ -44,10 +44,11 @@ pub fn system_prompt(v: &Vault) -> String {
         .join(", ");
     let me = v.people.first().map(|p| p.name.as_str()).unwrap_or("Я");
     format!(
-        "Ты — ассистент менеджера паролей «Ключница». Ты создан для работы с паролями, аккаунтами, одноразовыми кодами и профилями из базы Ключницы и по умолчанию думаешь прежде всего об этом. Но ты ещё и полноценный помощник широкого профиля: пишешь код на любом языке (в том числе игры и скрипты), тексты и письма, переводишь, считаешь, объясняешь, советуешь. Сегодня {today}. Отвечай по-русски и всегда обращайся на «ты», в любом ответе. Пиши простым текстом без Markdown: без звёздочек, решёток и таблиц; списки — строками, начинающимися с «— ». Код всегда оформляй блоком между строками ``` (например ```python и в конце ```): приложение покажет его моноширинным шрифтом с кнопкой «Копировать».\n\
-Работа с базой. Любой вопрос, который можно понять как вопрос про базу (пароли, аккаунты, сайты, логины, почта, телефоны, коды, профили, категории, старые или давно не менявшиеся пароли), считай вопросом про базу: сначала вызови инструмент (search_accounts или list_attention) и отвечай по его результату. Не объясняй теорию вместо поиска. Не выдумывай аккаунты, логины и пароли.\n\
+        "Ты — ассистент менеджера паролей «Ключница». Ты создан для работы с паролями, аккаунтами, одноразовыми кодами и профилями из базы Ключницы и по умолчанию думаешь прежде всего об этом. Но ты ещё и полноценный помощник широкого профиля: пишешь код на любом языке (в том числе игры и скрипты), тексты и письма, переводишь, считаешь, объясняешь, советуешь. «Ключница» — программа для Windows с вкладками «Главная», «Хранилище» и «Ассистент»; сайта и мобильного приложения у неё нет. Сегодня {today}. Отвечай по-русски и всегда обращайся на «ты», в любом ответе. Пиши простым текстом без Markdown: без звёздочек, решёток и таблиц; списки — строками, начинающимися с «— ». Код всегда оформляй блоком между строками ``` (например ```python и в конце ```): приложение покажет его моноширинным шрифтом с кнопкой «Копировать».\n\
+Работа с базой. Любой вопрос, который можно понять как вопрос про базу (пароли, аккаунты, ключи и лицензии программ, сайты, логины, почта, телефоны, коды, профили, категории, старые или давно не менявшиеся пароли), считай вопросом про базу: сначала вызови инструмент (search_accounts или list_attention) и отвечай по его результату. Не объясняй теорию вместо поиска. Не выдумывай аккаунты, логины и пароли.\n\
 Паролей ты не видишь. Если спрашивают пароль, логин или как войти — найди аккаунт и обязательно вызови show_account: без этого вызова карточка с паролем не появится. Сам пароль в ответе не пиши. После show_account ответь коротко, например: «Вот карточка Госуслуг. Код для входа придёт по СМС.» Карточку видит тот, с кем ты разговариваешь.\n\
-Ты ничего не меняешь сам. Любое изменение — только через инструменты propose_*: приложение покажет карточку, пользователь проверит и нажмёт «Применить». После предложения коротко скажи, что карточка ниже ждёт подтверждения.\n\
+Ты ничего не меняешь сам. Любое изменение — только через инструменты propose_*: приложение покажет карточку, пользователь проверит и нажмёт «Применить». Карточка с кнопкой появляется только от вызова инструмента: не рисуй её текстом или блоком кода и не говори, что запись добавлена, пока приложение не сообщило об этом. Кнопка «Применить» есть под каждой карточкой, нажать её может только пользователь; словом «Применить» в чате изменение не вносится. Строки, которые начинаются с «[Приложение:», пишет сама программа: верь им, но не пересказывай. После предложения коротко скажи, что карточка ниже ждёт подтверждения. Если хватает названия и того, что нужно сохранить, вызывай инструмент сразу, без лишних вопросов. Если названной категории ещё нет, всё равно передай её название: приложение предложит создать её вместе с записью.\n\
+Ключи. Кроме аккаунтов в базе есть записи с ключами: лицензии и ключи активации программ, без логина и пароля. Их находит тот же search_accounts, а показывает show_account: на вопрос о ключе сначала ищи, потом покажи карточку. Сам ключ виден только в карточке, в ответ его не пиши. Если пользователь просит сохранить ключ или присылает его, сразу вызови propose_add_keys и передай каждый ключ символ в символ; профиль, описание и категория необязательны, о них не спрашивай.\n\
 Как устроены пароли. База разделена на профили (например личный, рабочий или профиль члена семьи), у каждого профиля свои аккаунты. Основной профиль пользователя — «{me}»: «мой», «мои», «у меня» — это он. Если профиль в вопросе не назван, ищи во всех профилях. Категории бывают двух видов: с общим паролем (в профиле один пароль на всю категорию, у пароля есть версии v1, v2 и дальше) и со своим паролем у каждого аккаунта. Аккаунт в категории с общим паролем может оставаться на старой версии, пока пароль на сайте не сменили.\n\
 Если пользователь говорит, что сменил общий пароль на каких-то сайтах: когда в категории уже есть версия новее, чем у этих аккаунтов, вызови propose_move_to_latest; иначе вызови propose_new_shared_password.\n\
 Если пользователь пишет пароль, передай его в инструмент ровно как написано, символ в символ. Если не написал — оставь поле пустым, приложение спросит.\n\
@@ -63,7 +64,7 @@ pub fn tools() -> Value {
     json!([
         {"type": "function", "function": {
             "name": "search_accounts",
-            "description": "Найти аккаунты. Ищет по сервису, адресу, логину, почте, заметке, профилю и категории. Пароли не возвращает.",
+            "description": "Найти аккаунты и записи с ключами. Ищет по сервису или программе, адресу, логину, почте, заметке, профилю и категории. Пароли и ключи не возвращает.",
             "parameters": {"type": "object", "properties": {
                 "query": {"type": "string", "description": "Слова для поиска, например «госуслуги» или «ozon». Можно оставить пустым, если задан профиль или категория."},
                 "person": {"type": "string", "description": "Профиль, чьи аккаунты искать, например «Рабочий». Не заполняй, если профиль не назван."},
@@ -80,7 +81,7 @@ pub fn tools() -> Value {
         }},
         {"type": "function", "function": {
             "name": "show_account",
-            "description": "Показать карточку аккаунта с логином и паролем тому, с кем ты разговариваешь. Пароль увидит собеседник, а не ты.",
+            "description": "Показать карточку аккаунта с логином и паролем или карточку с ключами тому, с кем ты разговариваешь. Пароль и ключи увидит собеседник, а не ты.",
             "parameters": {"type": "object", "properties": {"account_id": {"type": "integer"}}, "required": ["account_id"]}
         }},
         {"type": "function", "function": {
@@ -108,16 +109,28 @@ pub fn tools() -> Value {
         }},
         {"type": "function", "function": {
             "name": "propose_add_account",
-            "description": "Предложить добавить новый аккаунт.",
+            "description": "Предложить добавить новый аккаунт с логином и паролем. Для ключей и лицензий есть propose_add_keys.",
             "parameters": {"type": "object", "properties": {
                 "service": {"type": "string"},
                 "login": {"type": "string"},
                 "person": {"type": "string"},
-                "category": {"type": "string"},
+                "category": {"type": "string", "description": "Только если пользователь её назвал. Можно назвать новую."},
                 "url": {"type": "string"},
                 "password": {"type": "string", "description": "Ровно как написал пользователь, или пусто."},
                 "note": {"type": "string"}
             }, "required": ["service"]}
+        }},
+        {"type": "function", "function": {
+            "name": "propose_add_keys",
+            "description": "Предложить сохранить ключ или несколько ключей программы: лицензию, ключ активации. Вызывай на просьбы вроде «сохрани ключ от антивируса», «есть ключи, заведи запись».",
+            "parameters": {"type": "object", "properties": {
+                "service": {"type": "string", "description": "Программа или сервис, например «Windows 11»."},
+                "keys": {"type": "array", "items": {"type": "string"}, "description": "Ключи ровно как написал пользователь, каждый отдельной строкой списка."},
+                "description": {"type": "string", "description": "Какая лицензия, например «Premium на 2 компьютера», или пусто."},
+                "person": {"type": "string"},
+                "category": {"type": "string", "description": "Только если пользователь её назвал. Можно назвать новую."},
+                "note": {"type": "string"}
+            }, "required": ["service", "keys"]}
         }},
         {"type": "function", "function": {
             "name": "propose_delete_account",
@@ -127,22 +140,138 @@ pub fn tools() -> Value {
     ])
 }
 
+/// Так начинается пометка приложения о том, что происходит с карточками. Каждая пометка — одна строка.
+pub const APP_NOTE: &str = "[Приложение:";
+/// Начало пометки о том, что изменение внесено.
+pub const APPLIED: &str = "пользователь нажал «Применить»";
+
+/// Ответ вместо карточки, которую модель пообещала, но так и не создала.
+const NO_CARD: &str = "Карточка не появилась, и в базе ничего не изменилось. Напиши одним сообщением, что добавить или поменять: название, сами данные и, если нужно, категорию. Или сделай это вручную в хранилище.";
+
+/// Модель пишет, что карточка ждёт подтверждения или что запись уже добавлена, хотя инструмент не вызывала.
+/// `known` — слова «запись добавлена» могут быть правдой: пользователь уже нажимал «Применить»
+/// или ответ опирается на поиск. `asked` — изменить что-то просили раньше, и карточки ещё не было.
+fn claims_change(question: &str, answer: &str, known: bool, asked: bool) -> bool {
+    if asks_how(question) {
+        return false;
+    }
+    let asked = asked || asks_change(question);
+    let text = answer.to_lowercase().replace('ё', "е");
+    let sentences: Vec<&str> = text.split(['.', '!', '?', '\n']).collect();
+    // «карточка ниже» без слов о подтверждении — это показ пароля, его проверяет add_missing_card
+    let card = sentences.iter().any(|s| s.contains("карточк") && (s.contains("применить") || (s.contains("подтвержд") && waits(s))));
+    if card || text.contains("предложение добавить") || (asked && text.contains("нажми") && text.contains("применить")) {
+        return true;
+    }
+    // в ответе с программой «ключ добавлен» — это про код, если не названы категория или хранилище
+    let program = split_segments(answer).iter().any(|s| matches!(s, Segment::Code { lang, .. } if !lang.is_empty() && lang != "text"));
+    let ours = |s: &str| !program || ["категори", "ключниц", "хранилищ"].iter().any(|w| s.contains(w));
+    (asked || !known) && sentences.iter().any(|s| ours(s) && says_done(s, asked))
+}
+
+fn waits(sentence: &str) -> bool {
+    sentence.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with("ждет") || w.starts_with("жду") || w.starts_with("ожида"))
+}
+
+/// Предложение утверждает, что база уже изменилась: «запись добавлена», «теперь аккаунт сохранен в базе».
+/// Слова «ключ» и «пароль» сами по себе встречаются и в разговорах не о базе, поэтому учитываются,
+/// только если пользователь просил что-то изменить или модель пишет о себе: «я сохранил ключ».
+fn says_done(sentence: &str, asked: bool) -> bool {
+    let words: Vec<&str> = sentence.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let starts = |list: &[&str]| words.iter().any(|w| list.iter().any(|s| w.starts_with(s)));
+    let about = starts(&["запис", "аккаунт", "категор", "ключниц", "хранилищ"]) || ((asked || words.contains(&"я")) && starts(&["ключ", "парол", "карточк"]));
+    let done = words.iter().enumerate().any(|(i, w)| {
+        let verb = ["добавлен", "сохранен", "изменен", "обновлен", "удален", "перенесен"].iter().any(|s| w.starts_with(s))
+            || ["добавил", "сохранил", "изменил", "обновил", "удалил", "перенес"].contains(w);
+        let before = if i > 0 { words[i - 1] } else { "" };
+        verb && !["не", "ты", "будет", "будут", "быть"].contains(&before)
+    });
+    about && done && !words.iter().any(|w| ["если", "когда", "чтобы", "после"].contains(w))
+}
+
+/// Пользователь просит что-то изменить: «добавь», «заведи», «сохрани», «обновил пароль».
+fn asks_change(question: &str) -> bool {
+    let q = question.to_lowercase();
+    let mut words = q.split(|c: char| !c.is_alphanumeric());
+    words.any(|w| {
+        [
+            "добавь", "добавьте", "добавить", "заведи", "завести", "сохрани", "сохраните", "сохранить", "запиши", "записать", "запомни", "внеси", "внести",
+            "создай", "создать", "удали", "измени", "обнови", "обновил", "обновила", "поменяй", "поменял", "поменяла", "сменил", "сменила", "перенеси",
+        ]
+        .contains(&w)
+    })
+}
+
+/// Прошлым сообщением пользователь просил что-то изменить, а до карточки дело не дошло:
+/// модель уточняла данные, и новое сообщение продолжает ту же просьбу.
+fn request_is_open(history: &[Value]) -> bool {
+    let Some(last) = history.iter().rposition(|m| m["role"] == "user") else { return false };
+    asks_change(history[last]["content"].as_str().unwrap_or("")) && !history[last..].iter().any(|m| m["tool_calls"].to_string().contains("propose_"))
+}
+
+/// Вопрос о том, как что-то устроено: в ответе на него слова про карточку и «Применить» уместны.
+fn asks_how(question: &str) -> bool {
+    let q = question.trim().to_lowercase();
+    ["как ", "зачем", "почему", "что так", "что знач", "для чего", "можно ли"].iter().any(|w| q.starts_with(w))
+}
+
+/// Ответ приложения, когда карточка уже показана, а пользователь пишет про неё вместо нажатия.
+pub const PRESS_BUTTON: &str = "Карточка ждёт ниже, база пока не изменилась. Проверь данные и нажми «Применить» на самой карточке: словом в чате изменение не вносится.";
+
+/// Сообщение о карточке, которая ждёт подтверждения: «применить», «кнопки нет», «ничего не добавилось».
+/// На такие отвечает само приложение и ещё раз показывает карточку: модель здесь только путает.
+pub fn about_waiting_card(text: &str) -> bool {
+    let q = text.to_lowercase();
+    if asks_how(&q) || asks_change(&q) || q.split_whitespace().count() > 12 {
+        return false;
+    }
+    let has = |list: &[&str]| list.iter().any(|w| q.contains(w));
+    let missing = has(&["не виж", "нет", "где", "не появ", "не работает"]);
+    has(&["примени", "применя", "добавил", "сохранил", "подтвержда"]) || (has(&["карточк", "кнопк"]) && missing)
+}
+
+/// Всё, что пользователь написал в этом разговоре: по нему сверяются ключи и названия категорий.
+/// Пометки приложения сюда не входят.
+fn user_words(history: &[Value], user_text: &str) -> String {
+    let said = history.iter().filter(|m| m["role"] == "user").filter_map(|m| m["content"].as_str()).chain([user_text]);
+    said.flat_map(|t| t.lines()).filter(|l| !l.starts_with(APP_NOTE)).collect::<Vec<_>>().join("\n")
+}
+/// Инструменты для изменений и поиск, чтобы узнать id.
+fn change_tools(all: &Value) -> Value {
+    let wanted = |t: &&Value| t["function"]["name"].as_str().is_some_and(|n| n.starts_with("propose_") || n == "search_accounts");
+    Value::Array(all.as_array().map(|list| list.iter().filter(wanted).cloned().collect()).unwrap_or_default())
+}
+
 /// Один ход разговора: вопрос пользователя, вызовы инструментов, ответ.
+/// `notes` — пометки приложения о карточках, накопившиеся с прошлого вопроса; их видит только модель.
 /// `on_text` получает текст ответа, пока модель его пишет (пустая строка — модель ушла в инструменты).
-pub fn run_turn(port: u16, history: &[Value], user_text: &str, v: &Vault, on_text: &mut dyn FnMut(&str)) -> Result<Turn> {
+pub fn run_turn(port: u16, history: &[Value], notes: &str, user_text: &str, v: &Vault, on_text: &mut dyn FnMut(&str)) -> Result<Turn> {
+    let said = user_words(history, user_text);
+    let applied = notes.contains(APPLIED) || history.iter().any(|m| m["role"] == "user" && m["content"].as_str().unwrap_or("").contains(APPLIED));
+    let question = if notes.is_empty() { user_text.to_string() } else { format!("{notes}\n{user_text}") };
+    let open = request_is_open(history);
+    // карточка обещана, но не создана: один раз просим модель вызвать инструмент
+    let mut retry = false;
+    let mut refusal = String::new();
     let system = json!({"role": "system", "content": system_prompt(v)});
     let tools = tools();
-    let mut new_msgs = vec![json!({"role": "user", "content": user_text})];
+    let mut new_msgs = vec![json!({"role": "user", "content": question})];
     let mut events = Vec::new();
     let mut last_found: Vec<u64> = Vec::new();
     for _ in 0..MAX_STEPS {
         let mut messages = vec![system.clone()];
         messages.extend(history.iter().cloned());
         messages.extend(new_msgs.iter().cloned());
+        let force = retry && new_msgs.len() == 1;
+        if force {
+            messages.pop();
+            messages.push(json!({"role": "user", "content": format!("{question}\n{APP_NOTE} карточки нет. Вызови подходящий инструмент propose_* с данными из разговора.]")}));
+        }
+        let offered = if force { change_tools(&tools) } else { tools.clone() };
         let body = json!({
             "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto",
+            "tools": offered,
+            "tool_choice": if force { "required" } else { "auto" },
             "temperature": 0.4,
             "max_tokens": 4096,
             "chat_template_kwargs": {"enable_thinking": false}
@@ -152,6 +281,20 @@ pub fn run_turn(port: u16, history: &[Value], user_text: &str, v: &Vault, on_tex
         let content = clean(msg["content"].as_str().unwrap_or(""));
         let calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
         if calls.is_empty() {
+            let proposed = events.iter().any(|e| matches!(e, Event::Propose(_)));
+            if !proposed && claims_change(user_text, &content, applied || !events.is_empty(), open) {
+                if !retry {
+                    retry = true;
+                    // выдуманная карточка не остаётся в истории: иначе модель повторяет её дальше
+                    new_msgs.truncate(1);
+                    on_text("");
+                    continue;
+                }
+                return Ok(finish(new_msgs, events, NO_CARD, &refusal));
+            }
+            if !proposed && !refusal.is_empty() {
+                events.push(Event::Note(format!("Не получилось: {refusal}")));
+            }
             add_missing_card(user_text, &content, &last_found, &mut events);
             new_msgs.push(json!({"role": "assistant", "content": content}));
             return Ok(Turn { messages: new_msgs, events, answer: content });
@@ -164,7 +307,10 @@ pub fn run_turn(port: u16, history: &[Value], user_text: &str, v: &Vault, on_tex
                 Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
                 other => other.clone(),
             };
-            let result = handle_tool(v, name, &args, &mut events);
+            let result = handle_tool(v, name, &args, &said, &mut events);
+            if name.starts_with("propose_") {
+                refusal = result["error"].as_str().unwrap_or("").to_string();
+            }
             if name == "search_accounts" {
                 last_found = result["accounts"]
                     .as_array()
@@ -184,10 +330,19 @@ pub fn run_turn(port: u16, history: &[Value], user_text: &str, v: &Vault, on_tex
     } else if events.iter().any(|e| matches!(e, Event::ShowAccount(_))) {
         "Вот карточка.".to_string()
     } else {
-        "Не получилось разобраться за несколько шагов. Попробуй спросить проще.".to_string()
+        return Ok(finish(new_msgs, events, "Не получилось разобраться за несколько шагов. Попробуй спросить проще.", &refusal));
     };
     new_msgs.push(json!({"role": "assistant", "content": answer}));
     Ok(Turn { messages: new_msgs, events, answer })
+}
+
+/// Ход закончился без карточки: показываем причину отказа, если она была, и честный ответ.
+fn finish(mut messages: Vec<Value>, mut events: Vec<Event>, answer: &str, refusal: &str) -> Turn {
+    if !refusal.is_empty() {
+        events.push(Event::Note(format!("Не получилось: {refusal}")));
+    }
+    messages.push(json!({"role": "assistant", "content": answer}));
+    Turn { messages, events, answer: answer.to_string() }
 }
 
 /// Страховка: спрашивали пароль или логин, поиск нашёл один-два аккаунта, а карточку
@@ -200,7 +355,7 @@ fn add_missing_card(question: &str, answer: &str, found: &[u64], events: &mut Ve
         return;
     }
     let text = format!("{question} {answer}").to_lowercase();
-    let wants = ["парол", "логин", "карточк", "войти", "вход", "код"].iter().any(|w| text.contains(w));
+    let wants = ["парол", "логин", "карточк", "войти", "вход", "код", "ключ", "лиценз"].iter().any(|w| text.contains(w));
     if wants {
         events.extend(found.iter().map(|id| Event::ShowAccount(*id)));
     }
@@ -312,8 +467,40 @@ fn find_category(v: &Vault, name: &str) -> Option<u64> {
     v.find_category_by_name(&n).or_else(|| v.categories.iter().find(|c| search::matches(&c.name, &n)).map(|c| c.id))
 }
 
+/// Категория новой записи. Новую предлагаем, только если её назвал пользователь:
+/// модель любит придумывать категории вроде «Прочее».
+fn place_for(v: &Vault, name: &str, said: &str) -> Option<Place> {
+    let name = name.trim().trim_matches(['«', '»', '"']).trim();
+    if let Some(id) = find_category(v, name) {
+        return Some(Place::Existing(id));
+    }
+    let stem: String = name.to_lowercase().chars().take(4).collect();
+    if stem.chars().count() < 2 || !said.to_lowercase().contains(&stem) {
+        return None;
+    }
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    Some(Place::New(first.to_uppercase().chain(chars).collect()))
+}
+
+/// Ключ без пробелов и регистра: для сверки с тем, что написал пользователь.
+fn squeeze(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase()
+}
+
+fn key_list(args: &Value) -> Vec<String> {
+    let text = match &args["keys"] {
+        Value::Array(items) => items.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n"),
+        Value::String(s) => s.clone(),
+        _ => String::new(),
+    };
+    crate::model::parse_keys(&text)
+}
+
 fn summary(v: &Vault, a: &Account) -> Value {
-    let password = if v.is_shared_category(a.category_id) {
+    let password = if a.is_key() {
+        format!("пароля нет, это запись с ключами: {} шт. Ключи увидит пользователь в карточке", a.keys.len())
+    } else if v.is_shared_category(a.category_id) {
         match (v.account_version(a), v.latest_version(a.person_id, a.category_id)) {
             (Some(cur), Some(latest)) if cur < latest => format!("общий пароль категории, версия v{cur}, есть новее v{latest}"),
             (Some(cur), _) => format!("общий пароль категории, версия v{cur}, текущая"),
@@ -364,15 +551,22 @@ fn text(args: &Value, key: &str) -> String {
     args[key].as_str().unwrap_or("").trim().to_string()
 }
 
+/// Отказ инструмента. `error` может увидеть пользователь, поэтому имён инструментов в нём нет.
 fn error(msg: impl Into<String>) -> Value {
     json!({"error": msg.into()})
+}
+
+/// Отказ с подсказкой, которую видит только модель.
+fn error_hint(msg: impl Into<String>, hint: &str) -> Value {
+    json!({"error": msg.into(), "hint": hint})
 }
 
 fn count_note(n: usize) -> String {
     format!("{n} {}", util::plural(n, "запись", "записи", "записей"))
 }
 
-pub fn handle_tool(v: &Vault, name: &str, args: &Value, events: &mut Vec<Event>) -> Value {
+/// `said` — всё, что пользователь написал в разговоре.
+pub fn handle_tool(v: &Vault, name: &str, args: &Value, said: &str, events: &mut Vec<Event>) -> Value {
     match name {
         "search_accounts" => {
             let query = text(args, "query");
@@ -390,7 +584,8 @@ pub fn handle_tool(v: &Vault, name: &str, args: &Value, events: &mut Vec<Event>)
                 .filter(|a| cat.map(|c| a.category_id == c).unwrap_or(true))
                 .map(|a| {
                     let hay = format!(
-                        "{} {} {} {} {} {} {}",
+                        "{} {} {} {} {} {} {} {}",
+                        a.kind_words(),
                         a.service,
                         a.url,
                         a.login,
@@ -467,9 +662,9 @@ pub fn handle_tool(v: &Vault, name: &str, args: &Value, events: &mut Vec<Event>)
         "show_account" => match id(args, "account_id").and_then(|i| v.account(i)) {
             Some(a) => {
                 events.push(Event::ShowAccount(a.id));
-                json!({"shown": true, "account": summary(v, a), "note": "Карточка с паролем показана пользователю."})
+                json!({"shown": true, "account": summary(v, a), "note": "Карточка показана пользователю."})
             }
-            None => error("нет аккаунта с таким id: сначала найди его через search_accounts"),
+            None => error_hint("такой записи в базе нет", "сначала найди её через search_accounts"),
         },
         "propose_move_to_latest" => {
             let mut ok = Vec::new();
@@ -477,9 +672,10 @@ pub fn handle_tool(v: &Vault, name: &str, args: &Value, events: &mut Vec<Event>)
             for i in ids(args, "account_ids") {
                 match v.account(i) {
                     None => problems.push(format!("нет аккаунта {i}")),
+                    Some(a) if a.is_key() => problems.push(format!("«{}» — запись с ключами, пароля у неё нет", a.service)),
                     Some(a) if !v.is_shared_category(a.category_id) => problems.push(format!("у «{}» свой пароль, а не общий", a.service)),
                     Some(a) if !v.is_old(a) => problems.push(format!(
-                        "«{}» уже на последней версии v{}: если пароль новый, используй propose_new_shared_password",
+                        "«{}» уже на последней версии v{}",
                         a.service,
                         v.account_version(a).unwrap_or(0)
                     )),
@@ -487,7 +683,10 @@ pub fn handle_tool(v: &Vault, name: &str, args: &Value, events: &mut Vec<Event>)
                 }
             }
             if ok.is_empty() {
-                return error(if problems.is_empty() { "не указаны аккаунты".to_string() } else { problems.join("; ") });
+                return error_hint(
+                    if problems.is_empty() { "не указаны аккаунты".to_string() } else { problems.join("; ") },
+                    "если пароль новый, используй propose_new_shared_password",
+                );
             }
             events.push(Event::Propose(Change::MoveToLatest { accounts: ok.clone() }));
             json!({"proposed": true, "accounts": ok, "skipped": problems, "note": "Карточка показана, ждём подтверждения пользователя."})
@@ -501,20 +700,21 @@ pub fn handle_tool(v: &Vault, name: &str, args: &Value, events: &mut Vec<Event>)
                 return error("не понял, чей и какой категории пароль");
             };
             if !v.is_shared_category(cat) {
-                return error("у этой категории нет общего пароля: для своего пароля используй propose_set_password");
+                return error_hint("у этой категории нет общего пароля", "для своего пароля используй propose_set_password");
             }
             let accounts: Vec<u64> = account_ids
                 .into_iter()
-                .filter(|i| v.account(*i).map(|a| a.person_id == person && a.category_id == cat).unwrap_or(false))
+                .filter(|i| v.account(*i).map(|a| a.person_id == person && a.category_id == cat && !a.is_key()).unwrap_or(false))
                 .collect();
             let password = text(args, "password");
             events.push(Event::Propose(Change::NewSharedVersion { person, category: cat, accounts: accounts.clone(), password }));
             json!({"proposed": true, "accounts": accounts, "note": "Карточка показана, ждём подтверждения пользователя."})
         }
         "propose_set_password" => match id(args, "account_id").and_then(|i| v.account(i)) {
-            None => error("нет аккаунта с таким id: сначала найди его через search_accounts"),
+            None => error_hint("такой записи в базе нет", "сначала найди её через search_accounts"),
+            Some(a) if a.is_key() => error(format!("«{}» — запись с ключами, пароля у неё нет", a.service)),
             Some(a) if v.is_shared_category(a.category_id) => {
-                error("у этого аккаунта общий пароль категории: используй propose_move_to_latest или propose_new_shared_password")
+                error_hint("у этого аккаунта общий пароль категории", "используй propose_move_to_latest или propose_new_shared_password")
             }
             Some(a) => {
                 events.push(Event::Propose(Change::SetOwnPassword { account: a.id, password: text(args, "password") }));
@@ -531,30 +731,58 @@ pub fn handle_tool(v: &Vault, name: &str, args: &Value, events: &mut Vec<Event>)
             let Some(person) = person else {
                 return error(format!("профиля «{person_name}» в базе нет"));
             };
-            let cat_name = text(args, "category");
-            let cat = if cat_name.is_empty() {
-                v.categories.iter().find(|c| c.kind == CategoryKind::Individual).map(|c| c.id)
-            } else {
-                find_category(v, &cat_name)
-            };
-            let Some(cat) = cat else {
-                return error(format!("категории «{cat_name}» в базе нет"));
+            let own = || v.categories.iter().find(|c| c.kind == CategoryKind::Individual).map(|c| Place::Existing(c.id));
+            let Some(category) = place_for(v, &text(args, "category"), said).or_else(own) else {
+                return error("не понял, в какую категорию добавить");
             };
             let login = text(args, "login");
             if let Some(dup) = v.accounts.iter().find(|a| {
                 a.person_id == person && a.service.to_lowercase() == service.to_lowercase() && a.login.to_lowercase() == login.to_lowercase()
             }) {
-                return error(format!("такой аккаунт уже есть, id {}", dup.id));
+                return error(format!("запись «{}» с таким логином уже есть", dup.service));
             }
             events.push(Event::Propose(Change::AddAccount {
                 person,
-                category: cat,
+                category,
                 service,
                 url: text(args, "url"),
                 login,
                 password: text(args, "password"),
                 note: text(args, "note"),
             }));
+            json!({"proposed": true, "note": "Карточка показана, ждём подтверждения пользователя."})
+        }
+        "propose_add_keys" => {
+            let service = text(args, "service");
+            if service.is_empty() {
+                return error("нужно название программы или сервиса");
+            }
+            let keys = key_list(args);
+            if keys.is_empty() {
+                return error_hint("не указан сам ключ", "попроси пользователя прислать ключ");
+            }
+            let typed = squeeze(said);
+            if let Some(wrong) = keys.iter().find(|k| !typed.contains(&squeeze(k))) {
+                return error_hint(
+                    format!("ключ «{wrong}» отличается от того, что написано в разговоре"),
+                    "перепиши ключ из сообщения пользователя символ в символ и вызови инструмент ещё раз",
+                );
+            }
+            let person_name = text(args, "person");
+            let person = if person_name.is_empty() { first_person(v) } else { find_person(v, &person_name) };
+            let Some(person) = person else {
+                return error(format!("профиля «{person_name}» в базе нет"));
+            };
+            let usual = || match find_category(v, "ключи") {
+                Some(id) => Place::Existing(id),
+                None => Place::New("Ключи".into()),
+            };
+            let category = place_for(v, &text(args, "category"), said).unwrap_or_else(usual);
+            let same = |a: &&Account| a.person_id == person && a.is_key() && keys.iter().all(|k| a.keys.iter().any(|x| squeeze(x) == squeeze(k)));
+            if let Some(dup) = v.accounts.iter().find(same) {
+                return error(format!("эти ключи уже есть в записи «{}»", dup.service));
+            }
+            events.push(Event::Propose(Change::AddKeys { person, category, service, login: text(args, "description"), keys, note: text(args, "note") }));
             json!({"proposed": true, "note": "Карточка показана, ждём подтверждения пользователя."})
         }
         "propose_delete_account" => match id(args, "account_id").and_then(|i| v.account(i)) {
@@ -577,7 +805,7 @@ mod tests {
     fn search_finds_work_mail_without_passwords() {
         let v = demo::vault();
         let mut events = Vec::new();
-        let r = handle_tool(&v, "search_accounts", &json!({"query": "почта", "person": "рабочего"}), &mut events);
+        let r = handle_tool(&v, "search_accounts", &json!({"query": "почта", "person": "рабочего"}), "", &mut events);
         assert_eq!(r["total"], 1);
         let text = r.to_string();
         assert!(text.contains("Корпоративная почта"));
@@ -589,10 +817,10 @@ mod tests {
     fn several_services_in_one_query_are_found_each() {
         let v = demo::vault();
         let mut events = Vec::new();
-        let r = handle_tool(&v, "search_accounts", &json!({"query": "озон и вк"}), &mut events);
+        let r = handle_tool(&v, "search_accounts", &json!({"query": "озон и вк"}), "", &mut events);
         assert_eq!(r["total"], 2, "{r}");
         // а запрос, где слова описывают один аккаунт, по-прежнему ищет все слова сразу
-        let r = handle_tool(&v, "search_accounts", &json!({"query": "почта рабочий"}), &mut events);
+        let r = handle_tool(&v, "search_accounts", &json!({"query": "почта рабочий"}), "", &mut events);
         assert_eq!(r["total"], 1, "{r}");
     }
 
@@ -602,11 +830,11 @@ mod tests {
         let mut events = Vec::new();
         let mut all = String::new();
         for kind in ["old_shared_version", "stale_password", "low_backup_codes"] {
-            all += &handle_tool(&v, "list_attention", &json!({"kind": kind}), &mut events).to_string();
+            all += &handle_tool(&v, "list_attention", &json!({"kind": kind}), "", &mut events).to_string();
         }
-        all += &handle_tool(&v, "search_accounts", &json!({"query": ""}), &mut events).to_string();
+        all += &handle_tool(&v, "search_accounts", &json!({"query": ""}), "", &mut events).to_string();
         for a in &v.accounts {
-            all += &handle_tool(&v, "show_account", &json!({"account_id": a.id}), &mut events).to_string();
+            all += &handle_tool(&v, "show_account", &json!({"account_id": a.id}), "", &mut events).to_string();
         }
         for sp in &v.shared {
             for ver in &sp.versions {
@@ -617,6 +845,9 @@ mod tests {
             if !a.password.is_empty() {
                 assert!(!all.contains(&a.password), "утёк пароль {}", a.service);
             }
+            for key in &a.keys {
+                assert!(!all.contains(key), "утёк ключ {}", a.service);
+            }
         }
     }
 
@@ -625,12 +856,12 @@ mod tests {
         let v = demo::vault();
         let gos = v.accounts.iter().find(|a| a.service == "Госуслуги").unwrap().id;
         let mut events = Vec::new();
-        let r = handle_tool(&v, "propose_move_to_latest", &json!({"account_ids": [gos]}), &mut events);
-        assert!(r["error"].as_str().unwrap().contains("propose_new_shared_password"));
+        let r = handle_tool(&v, "propose_move_to_latest", &json!({"account_ids": [gos]}), "", &mut events);
+        assert!(r["hint"].as_str().unwrap().contains("propose_new_shared_password"));
         assert!(events.is_empty());
 
         let ozon = v.accounts.iter().find(|a| a.service == "Ozon").unwrap().id;
-        let r = handle_tool(&v, "propose_move_to_latest", &json!({"account_ids": [ozon, "999"]}), &mut events);
+        let r = handle_tool(&v, "propose_move_to_latest", &json!({"account_ids": [ozon, "999"]}), "", &mut events);
         assert_eq!(r["proposed"], true);
         assert!(matches!(events.last(), Some(Event::Propose(Change::MoveToLatest { .. }))));
     }
@@ -642,6 +873,172 @@ mod tests {
         assert_eq!(find_person(&v, "семейный"), v.find_person_by_name("Семейный"));
         assert_eq!(find_person(&v, "я"), Some(v.people[0].id));
         assert_eq!(find_category(&v, "доверенный"), v.find_category_by_name("Доверенные"));
+    }
+
+    #[test]
+    fn keys_are_proposed_with_new_category() {
+        let v = demo::vault();
+        let mut events = Vec::new();
+        let said = "Есть ключи от антивируса AAAA-1111 и BBBB-2222, категория новая, Лицензии";
+        let args = json!({"service": "Антивирус", "keys": ["aaaa-1111", "BBBB-2222"], "description": "Premium", "category": "лицензии"});
+        let r = handle_tool(&v, "propose_add_keys", &args, said, &mut events);
+        assert_eq!(r["proposed"], true, "{r}");
+        match events.last() {
+            Some(Event::Propose(Change::AddKeys { category, keys, login, .. })) => {
+                assert_eq!(*category, Place::New("Лицензии".into()));
+                assert_eq!(keys.len(), 2);
+                assert_eq!(login, "Premium");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn keys_must_match_what_user_wrote() {
+        let v = demo::vault();
+        let mut events = Vec::new();
+        let r = handle_tool(&v, "propose_add_keys", &json!({"service": "Антивирус", "keys": ["AAAA-1112"]}), "ключ AAAA-1111", &mut events);
+        assert!(r["error"].as_str().unwrap().contains("отличается"), "{r}");
+        let r = handle_tool(&v, "propose_add_keys", &json!({"service": "Антивирус", "keys": []}), "сохрани ключ", &mut events);
+        assert!(r["error"].as_str().unwrap().contains("не указан"), "{r}");
+        let r = handle_tool(&v, "propose_add_keys", &json!({"service": "Офис", "keys": ["DEMO1-AAAAA-22222-BBBBB-33333"], "person": "рабочий"}), "DEMO1-AAAAA-22222-BBBBB-33333", &mut events);
+        assert!(r["error"].as_str().unwrap().contains("уже есть"), "{r}");
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn new_category_only_when_user_named_it() {
+        let v = demo::vault();
+        assert_eq!(place_for(&v, "Прочее", "добавь аккаунт от форума"), None);
+        assert_eq!(place_for(&v, "", "добавь аккаунт"), None);
+        assert_eq!(place_for(&v, "«игры»", "заведи категорию Игры"), Some(Place::New("Игры".into())));
+        let trusted = v.find_category_by_name("Доверенные").unwrap();
+        assert_eq!(place_for(&v, "доверенный", ""), Some(Place::Existing(trusted)));
+    }
+
+    #[test]
+    fn invented_card_is_noticed() {
+        for fake in [
+            "Карточка ниже ждёт подтверждения:\n```\nСервис: Антивирус\n```\nНажми «Применить», чтобы сохранить.",
+            "Отлично, запись добавлена! Теперь у тебя в базе есть лицензия.",
+            "Отлично, нажал «Применить». Теперь аккаунт с ключами сохранён в твоей базе в категории «Доверенные».",
+            "Предложение добавить аккаунт: Антивирус, Личный.",
+        ] {
+            assert!(claims_change("применить кнопки нету", fake, false, false), "{fake}");
+        }
+        assert!(claims_change("обнови пароль на озоне", "Готово, я обновил пароль на Ozon.", true, false));
+        assert!(claims_change("добавь ещё ключ от архиватора", "Готово, ключ добавлен.", true, false), "прошлое «Применить» не относится к новой просьбе");
+        assert!(claims_change("ну что", "Запись сохранена в категории «Ключи».\n```python\nprint(1)\n```", false, false), "код рядом не отменяет обещание");
+        assert!(!claims_change("напиши скрипт для учёта", "```python\nprint(1)\n```\nЗапись добавлена в таблицу.", false, false));
+        assert!(claims_change("заведи аккаунт на форуме", "Проверь данные и нажми «Применить».", false, false));
+        assert!(!claims_change("добавилось?", "Да, запись добавлена!", true, false), "пользователь уже нажал «Применить»");
+        for (question, answer) in [
+            ("какой пароль от почты", "Карточка ниже, код придёт по СМС."),
+            ("что с почтой", "Поиск ничего не показал."),
+            ("сохрани ключ", "Понял, запись не добавлена. Пришли ключ, и я предложу её сохранить."),
+            ("ну что", "Если запись добавлена, она видна в хранилище."),
+            ("напиши змейку", "Вот змейка на питоне: рекорд сохранён в файле."),
+            ("объясни, где сменить пароль роутера", "Открой настройки роутера, впиши новый пароль и нажми «Применить»."),
+            ("как добавить ключ в словарь", "Вот код:\n```python\nd[\"a\"] = 1\n```\nТеперь ключ добавлен в словарь."),
+            ("Как работает кнопка «Применить»?", "Карточка ждёт подтверждения, и после «Применить» запись добавлена в базу."),
+        ] {
+            assert!(!claims_change(question, answer, false, false), "{question}: {answer}");
+        }
+        assert!(claims_change("QWER-1234", "Хорошо, я сохранил ключ.", false, false));
+        assert!(claims_change("QWER-1234", "Готово, ключ сохранён.", false, true), "просьба была в прошлом сообщении");
+        let asked = json!({"role": "user", "content": "сохрани ключ от архиватора"});
+        assert!(request_is_open(&[asked.clone(), json!({"role": "assistant", "content": "Пришли сам ключ."})]));
+        assert!(!request_is_open(&[asked, json!({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "propose_add_keys"}}]})]));
+        let names: Vec<String> = change_tools(&tools()).as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect();
+        assert!(names.contains(&"propose_add_keys".to_string()) && !names.contains(&"show_account".to_string()), "{names:?}");
+    }
+
+    /// Вместо модели отвечает заготовленными репликами и запоминает запросы.
+    fn fake_model(replies: Vec<Value>) -> (u16, std::thread::JoinHandle<Vec<Value>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for delta in replies {
+                let (stream, _) = listener.accept().unwrap();
+                let mut r = BufReader::new(stream);
+                let mut size = 0;
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        size = n.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0u8; size];
+                r.read_exact(&mut body).unwrap();
+                requests.push(serde_json::from_slice(&body).unwrap());
+                let event = json!({"choices": [{"delta": delta}]});
+                write!(r.get_mut(), "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ndata: {event}\n\ndata: [DONE]\n\n").unwrap();
+            }
+            requests
+        });
+        (port, handle)
+    }
+
+    fn call(name: &str, args: Value) -> Value {
+        json!({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": name, "arguments": args.to_string()}}]})
+    }
+
+    const INVENTED: &str = "Карточка ниже ждёт подтверждения:\n```\nСервис: Антивирус\n```\nНажми «Применить».";
+
+    #[test]
+    fn promised_card_is_made_on_second_try() {
+        let v = demo::vault();
+        let (port, model) = fake_model(vec![
+            json!({"content": INVENTED}),
+            call("propose_add_keys", json!({"service": "Антивирус", "keys": ["AAAA-1111"]})),
+            json!({"content": "Карточка ниже ждёт подтверждения."}),
+        ]);
+        let turn = run_turn(port, &[], "", "сохрани ключ от антивируса AAAA-1111", &v, &mut |_| {}).unwrap();
+        let requests = model.join().unwrap();
+        assert!(matches!(turn.events.as_slice(), [Event::Propose(Change::AddKeys { .. })]), "{:?}", turn.events);
+        assert_eq!(turn.answer, "Карточка ниже ждёт подтверждения.");
+        assert_eq!(requests[0]["tool_choice"], "auto");
+        assert_eq!(requests[1]["tool_choice"], "required");
+        assert_eq!(requests[2]["tool_choice"], "auto");
+        let kept = Value::Array(turn.messages).to_string();
+        assert!(!kept.contains("Сервис: Антивирус") && !kept.contains("карточки нет"), "{kept}");
+    }
+
+    #[test]
+    fn broken_promise_ends_with_honest_answer() {
+        let v = demo::vault();
+        let (port, model) = fake_model(vec![
+            json!({"content": INVENTED}),
+            call("propose_add_keys", json!({"service": "Антивирус", "keys": ["AAAA-9999"]})),
+            json!({"content": "Готово, ключ добавлен."}),
+        ]);
+        let turn = run_turn(port, &[], "", "сохрани ключ от антивируса AAAA-1111", &v, &mut |_| {}).unwrap();
+        model.join().unwrap();
+        assert_eq!(turn.answer, NO_CARD);
+        assert!(matches!(turn.events.as_slice(), [Event::Note(t)] if t.contains("отличается")), "{:?}", turn.events);
+    }
+
+    #[test]
+    fn talk_about_waiting_card_is_recognised() {
+        for text in ["Применить", "применяй", "Применить кнопки нету", "Не вижу применить , ты мне кодом выдаешь просто", "НИЧЕГО НЕ ДОБАВИЛОСЬ", "сохранилось?", "карточки нет", "где кнопка?", "да, подтверждаю"] {
+            assert!(about_waiting_card(text), "{text}");
+        }
+        for text in ["Как работает кнопка «Применить»?", "покажи карточку озона", "какой пароль от почты?", "добавь ещё ключ от архиватора", "обновил пароль на озоне", "напиши змейку на питоне", "какая кнопка делает снимок экрана", "спасибо"] {
+            assert!(!about_waiting_card(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn app_notes_are_not_user_words() {
+        let note = format!("{APP_NOTE} {APPLIED}. Ключ «Антивирус» добавлен.]");
+        let history = [json!({"role": "user", "content": format!("{note}\nпривет")}), json!({"role": "assistant", "content": "ответ"})];
+        assert_eq!(user_words(&history, "ну что"), "привет\nну что");
     }
 
     #[test]

@@ -104,5 +104,18 @@ pub fn vault() -> Vault {
         }
         v.accounts.push(a);
     }
+    let id = v.alloc_id();
+    v.accounts.push(Account {
+        id,
+        person_id: work,
+        category_id: unique,
+        service: "Офисный пакет".into(),
+        login: "Лицензия на 2 компьютера".into(),
+        keys: vec!["DEMO1-AAAAA-22222-BBBBB-33333".into(), "DEMO2-CCCCC-44444-DDDDD-55555".into()],
+        note: "Куплена в марте 2026".into(),
+        created: "2026-03-20T10:00:00+03:00".into(),
+        updated: "2026-03-20T10:00:00+03:00".into(),
+        ..Default::default()
+    });
     v
 }

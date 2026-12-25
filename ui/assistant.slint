@@ -13,6 +13,9 @@ export struct ChatItem {
     title: string,
     sub: string,
     secret: string,
+    // запись с ключами: вместо пароля список ключей
+    is-key: bool,
+    keys: [string],
     revealed: bool,
     account-id: int,
     person-id: int,
@@ -41,6 +44,7 @@ export global ChatData {
     callback new-chat();
     callback toggle-secret(int);
     callback copy-secret(int);
+    callback copy-key(int, int);
     callback copy-code(int);
     callback open-account(int, int);
     callback apply(int, string);
@@ -98,7 +102,7 @@ component AccountCard inherits Rectangle {
             spacing: 12px;
             Text {
                 width: 64px;
-                text: "Логин";
+                text: root.item.is-key ? "Что это" : "Логин";
                 color: Theme.sec;
                 font-size: 14px;
             }
@@ -110,7 +114,50 @@ component AccountCard inherits Rectangle {
                 horizontal-stretch: 1;
             }
         }
-        HorizontalLayout {
+        for key[i] in root.item.keys: HorizontalLayout {
+            spacing: 10px;
+            Text {
+                width: 64px;
+                text: root.item.keys.length == 1 ? "Ключ" : "Ключ \{i + 1}";
+                color: Theme.sec;
+                font-size: 14px;
+                vertical-alignment: center;
+            }
+            Text {
+                text: key;
+                font-family: Theme.mono;
+                font-size: 16px;
+                color: Theme.ink;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                wrap: char-wrap;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Btn {
+                    text: "Копировать";
+                    icon: Icons.copy;
+                    primary: root.item.keys.length == 1;
+                    h: 40px;
+                    clicked => {
+                        ChatData.copy-key(root.item.account-id, i);
+                    }
+                }
+            }
+        }
+        if root.item.is-key: HorizontalLayout {
+            alignment: start;
+            Btn {
+                text: root.item.revealed ? "Скрыть" : "Показать";
+                icon: root.item.revealed ? Icons.eye-off : Icons.eye;
+                h: 40px;
+                clicked => {
+                    ChatData.toggle-secret(root.item.index);
+                }
+            }
+        }
+        if !root.item.is-key: HorizontalLayout {
             spacing: 10px;
             Text {
                 width: 64px;

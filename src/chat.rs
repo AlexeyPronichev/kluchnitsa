@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
-use serde_json::Value;
+use serde_json::{json, Value};
 use slint::{ComponentHandle, SharedString};
 
 use crate::agent::{self, Event};
@@ -56,6 +56,10 @@ pub enum ModelState {
 pub struct Chat {
     pub entries: Vec<Entry>,
     pub history: Vec<Value>,
+    /// Что пользователь сделал с карточками после последнего вопроса: модель узнает об этом со следующим.
+    notes: Vec<String>,
+    /// Сколько пометок ушло с текущим вопросом: если модель не ответит, они уйдут со следующим.
+    notes_sent: usize,
     pub proposals: Vec<Proposal>,
     pub busy: bool,
     /// Текст ответа, пока модель его пишет.
@@ -73,6 +77,8 @@ impl Chat {
         Chat {
             entries: Vec::new(),
             history: Vec::new(),
+            notes: Vec::new(),
+            notes_sent: 0,
             proposals: Vec::new(),
             busy: false,
             live: String::new(),
@@ -117,6 +123,8 @@ pub fn render(app: &App, ui: &AppWindow) {
                             index,
                             title: format!("{} · {}", a.service, person).into(),
                             sub: a.login.clone().into(),
+                            is_key: a.is_key(),
+                            keys: model(a.keys.iter().map(|k| if *revealed { k.into() } else { HIDDEN.into() }).collect()),
                             secret: if pw.is_empty() {
                                 "не задан".into()
                             } else if *revealed {
@@ -215,6 +223,17 @@ pub fn send(app: &mut App, ui: &AppWindow, text: &str) {
     }
     ui.global::<ChatData>().set_input(SharedString::new());
     app.chat.entries.push(Entry::User(text.clone()));
+    let waiting = app.chat.proposals.iter().rev().find(|p| matches!(p.state, ProposalState::Pending)).map(|p| p.id);
+    if let Some(id) = waiting.filter(|_| agent::about_waiting_card(&text)) {
+        let chat = &mut app.chat;
+        // карточка переезжает вниз, к самому сообщению
+        chat.entries.retain(|e| !matches!(e, Entry::Proposal(x) if *x == id));
+        chat.entries.push(Entry::Assistant(agent::PRESS_BUTTON.into()));
+        chat.entries.push(Entry::Proposal(id));
+        chat.history.push(json!({"role": "user", "content": text}));
+        chat.history.push(json!({"role": "assistant", "content": agent::PRESS_BUTTON}));
+        return;
+    }
     ensure_server(app);
     let Some(port) = app.chat.server.as_ref().map(|s| s.port) else {
         if let ModelState::Failed(e) = &app.chat.model {
@@ -225,6 +244,8 @@ pub fn send(app: &mut App, ui: &AppWindow, text: &str) {
     app.chat.busy = true;
     let generation = app.chat.generation;
     let history = app.chat.history.clone();
+    app.chat.notes_sent = app.chat.notes.len();
+    let notes = app.chat.notes.join("\n");
     let snapshot = app.vault.clone();
     std::thread::spawn(move || {
         let mut last = std::time::Instant::now();
@@ -239,7 +260,7 @@ pub fn send(app: &mut App, ui: &AppWindow, text: &str) {
             });
         };
         let result = llm::wait_ready(port, Duration::from_secs(300))
-            .and_then(|_| agent::run_turn(port, &history, &text, &snapshot, &mut on_text));
+            .and_then(|_| agent::run_turn(port, &history, &notes, &text, &snapshot, &mut on_text));
         let _ = slint::invoke_from_event_loop(move || {
             crate::with_app(move |app, ui| finish_turn(app, ui, generation, result));
         });
@@ -258,6 +279,8 @@ fn finish_turn(app: &mut App, ui: &AppWindow, generation: u64, result: Result<ag
                 app.chat.model = ModelState::Ready;
             }
             app.chat.history.extend(turn.messages);
+            let sent = app.chat.notes_sent.min(app.chat.notes.len());
+            app.chat.notes.drain(..sent);
             let mut cards = Vec::new();
             for event in turn.events {
                 match event {
@@ -305,6 +328,7 @@ pub fn new_chat(app: &mut App) {
     chat.generation += 1;
     chat.entries.clear();
     chat.history.clear();
+    chat.notes.clear();
     chat.proposals.clear();
     chat.busy = false;
     chat.live.clear();
@@ -348,6 +372,18 @@ pub fn copy_secret(app: &App, ui: &AppWindow, account: u64) -> Result<()> {
     Ok(())
 }
 
+pub fn copy_key(app: &App, ui: &AppWindow, account: u64, index: usize) -> Result<()> {
+    let a = app.vault.account(account).ok_or_else(|| anyhow::anyhow!("запись не найдена"))?;
+    let key = a.keys.get(index).ok_or_else(|| anyhow::anyhow!("такого ключа уже нет"))?;
+    clipboard::copy_secret(key)?;
+    view::status(ui, format!("Ключ от {} скопирован. Буфер очистится через 30 секунд", a.service));
+    Ok(())
+}
+
+fn tell_model(chat: &mut Chat, what: &str) {
+    chat.notes.push(format!("{} {what}]", agent::APP_NOTE));
+}
+
 pub fn copy_code(app: &App, ui: &AppWindow, account: u64) -> Result<()> {
     let a = app.vault.account(account).ok_or_else(|| anyhow::anyhow!("аккаунт не найден"))?;
     let code = totp::code_at(&a.totp_secret, totp::unix_now()).ok_or_else(|| anyhow::anyhow!("ключ для кодов не читается"))?;
@@ -370,6 +406,7 @@ pub fn apply(app: &mut App, proposal: u64, password: &str) -> Result<()> {
                 app.chat.proposals[idx].error = format!("Не удалось сохранить базу: {e:#}");
                 return Ok(());
             }
+            tell_model(&mut app.chat, &format!("{}. {summary}.", agent::APPLIED));
             let p = &mut app.chat.proposals[idx];
             p.state = ProposalState::Applied(summary);
             p.error.clear();
@@ -389,6 +426,8 @@ pub fn cancel(app: &mut App, proposal: u64) {
         if matches!(p.state, ProposalState::Pending) {
             p.state = ProposalState::Closed("Отменено, база не изменилась".into());
             p.error.clear();
+            let title = p.title.clone();
+            tell_model(&mut app.chat, &format!("пользователь отменил карточку «{title}», база не изменилась."));
         }
     }
 }
@@ -411,6 +450,8 @@ pub fn undo(app: &mut App, proposal: u64) -> Result<()> {
         app.chat.proposals[idx].error = format!("Не удалось сохранить базу: {e:#}");
         return Ok(());
     }
+    let title = app.chat.proposals[idx].title.clone();
+    tell_model(&mut app.chat, &format!("пользователь отменил уже внесённое изменение «{title}»."));
     app.chat.proposals[idx].state = ProposalState::Closed("Изменение отменено".into());
     Ok(())
 }

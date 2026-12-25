@@ -10,14 +10,14 @@ use anyhow::{bail, Context, Result};
 use calamine::{open_workbook_auto, Data, Range, Reader};
 use rust_xlsxwriter::{Format, Workbook};
 
-use crate::model::{Account, BackupCode, Category, CategoryKind, Person, Vault};
+use crate::model::{parse_keys, Account, BackupCode, Category, CategoryKind, Person, Vault};
 use crate::totp;
 use crate::view::PALETTE_SIZE;
 
 const ACCOUNTS_SHEET: &str = "Аккаунты";
 const SHARED_SHEET: &str = "Общие пароли";
 
-const HEADERS: [&str; 14] = [
+const HEADERS: [&str; 15] = [
     "Профиль",
     "Категория",
     "Вид категории",
@@ -31,6 +31,7 @@ const HEADERS: [&str; 14] = [
     "Ключ для кодов",
     "Резервные коды",
     "Использованные коды",
+    "Ключи",
     "Изменён",
 ];
 
@@ -75,6 +76,7 @@ pub fn export(v: &Vault, path: &Path) -> Result<usize> {
                 a.totp_secret.clone(),
                 unused.join("\n"),
                 used.join("\n"),
+                a.keys.join("\n"),
                 a.updated.clone(),
             ];
             for (c, value) in cells.iter().enumerate() {
@@ -85,7 +87,7 @@ pub fn export(v: &Vault, path: &Path) -> Result<usize> {
                 }
             }
         }
-        for (c, w) in [12, 16, 14, 22, 22, 26, 22, 12, 28, 32, 22, 16, 16, 22].iter().enumerate() {
+        for (c, w) in [12, 16, 14, 22, 22, 26, 22, 12, 28, 32, 22, 16, 16, 34, 22].iter().enumerate() {
             ws.set_column_width(c as u16, *w)?;
         }
         ws.set_freeze_panes(1, 0)?;
@@ -161,6 +163,7 @@ enum Col {
     Totp,
     Codes,
     UsedCodes,
+    Keys,
     Updated,
 }
 
@@ -177,6 +180,8 @@ fn classify(header: &str) -> Option<Col> {
         Col::UsedCodes
     } else if has("резервн") || is("коды") || has("backup") {
         Col::Codes
+    } else if is("ключ") || is("ключи") || is("лицензия") || is("license") || has("license key") || has("код актив") || (has("ключ") && (has("лиценз") || has("актив") || has("продукт"))) {
+        Col::Keys
     } else if has("ключ") || has("totp") || has("аутентиф") || has("2fa") {
         Col::Totp
     } else if has("версия") || is("version") {
@@ -376,19 +381,23 @@ pub fn import(v: &mut Vault, path: &Path, default_person: u64, now: &str) -> Res
         let cat_name = get(Col::Category);
         let cat = if cat_name.is_empty() { imp.default_category() } else { imp.category(&cat_name, kind) };
         let login = get(Col::Login);
+        let password = get(Col::Password);
+        let keys = parse_keys(&get(Col::Keys));
+        // Пароль и ключ в одной строке таблицы: это аккаунт, а ключи не теряем, кладём в заметку.
+        let (keys, spare_keys) = if password.is_empty() { (keys, Vec::new()) } else { (Vec::new(), keys) };
 
         let duplicate = imp.v.accounts.iter().any(|a| {
             a.person_id == person
                 && a.category_id == cat
                 && a.service.trim().to_lowercase() == service.trim().to_lowercase()
                 && a.login.trim().to_lowercase() == login.trim().to_lowercase()
+                && a.keys == keys
         });
         if duplicate {
             imp.report.duplicates += 1;
             continue;
         }
 
-        let password = get(Col::Password);
         // Дата из таблицы, если она есть и читается: иначе «давно не менялся» потеряется.
         let updated = Some(get(Col::Updated)).filter(|s| crate::util::parse_time(s).is_some()).unwrap_or_else(|| imp.now.clone());
         let mut account = Account {
@@ -399,13 +408,16 @@ pub fn import(v: &mut Vault, path: &Path, default_person: u64, now: &str) -> Res
             url: get(Col::Url),
             login,
             bind: get(Col::Bind),
-            note: get(Col::Note),
+            note: [get(Col::Note), spare_keys.join(", ")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(". Ключи: "),
+            keys,
             created: imp.now.clone(),
             updated: updated.clone(),
             password_changed: updated,
             ..Default::default()
         };
-        if imp.v.is_shared_category(cat) {
+        if account.is_key() {
+            // у записи с ключами нет пароля
+        } else if imp.v.is_shared_category(cat) {
             account.shared_version = imp.shared_version(person, cat, &password, parse_version(&get(Col::Version)));
         } else {
             account.password = password;
@@ -462,6 +474,7 @@ mod tests {
             assert_eq!(target.is_old(b), source.is_old(a), "{}", a.service);
             assert_eq!(b.backup_codes.len(), a.backup_codes.len(), "{}", a.service);
             assert_eq!(b.totp_secret, a.totp_secret);
+            assert_eq!(b.keys, a.keys, "{}", a.service);
         }
 
         // Повторный импорт ничего не задваивает.
@@ -514,6 +527,8 @@ mod tests {
         assert_eq!(classify("Использованные коды"), Some(Col::UsedCodes));
         assert_eq!(classify("Резервные коды"), Some(Col::Codes));
         assert_eq!(classify("Ключ для кодов"), Some(Col::Totp));
+        assert_eq!(classify("Ключи"), Some(Col::Keys));
+        assert_eq!(classify("Лицензионный ключ"), Some(Col::Keys));
         assert_eq!(classify("Вид категории"), Some(Col::Kind));
         assert_eq!(classify("E-mail"), Some(Col::Login));
         assert_eq!(classify("Изменён"), Some(Col::Updated));

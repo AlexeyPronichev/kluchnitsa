@@ -1,8 +1,9 @@
 ﻿# Собирает релиз для GitHub в dist\release-<версия>:
 #  Kluchnitsa-<версия>-windows-x64.zip — готовая папка «Ключница» для флэшки: Ключница.exe, пустая data,
 #    движок в llama, папка model (без весов), «скачать-модель.cmd» и лицензии;
-#  части модели Qwen3.5-9B-Q6_K-0000N-of-00004.gguf (GitHub не берёт файлы больше 2 ГБ) лежат в dist\model-parts,
-#    их скрипт режет сам, если их нет. Все эти файлы прикладываются к релизу.
+#  с параметром -ModelParts ещё и части модели Qwen3.5-9B-Q6_K-0000N-of-00004.gguf в dist\model-parts
+#    (GitHub не берёт файлы больше 2 ГБ). Они нужны, только если модель сменилась: текущая лежит в релизе 1.0.0.
+param([switch]$ModelParts)
 . (Join-Path $PSScriptRoot 'env.ps1')
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
@@ -37,13 +38,13 @@ try {
     Remove-Item $stage -Recurse -Force
 
     $parts = Join-Path $root 'dist\model-parts'
-    if (-not (Get-ChildItem $parts -Filter '*-of-*.gguf' -ErrorAction SilentlyContinue)) {
+    if ($ModelParts -and -not (Get-ChildItem $parts -Filter '*-of-*.gguf' -ErrorAction SilentlyContinue)) {
         New-Item -ItemType Directory -Force $parts | Out-Null
         & (Join-Path $llama 'llama-gguf-split.exe') --split --split-max-size 1950M (Join-Path $root 'model\Qwen3.5-9B-Q6_K.gguf') (Join-Path $parts 'Qwen3.5-9B-Q6_K')
         if ($LASTEXITCODE -ne 0) { throw 'Не удалось разрезать модель' }
     }
     Write-Host ("Архив: {0}  ({1:N1} МБ)" -f $zip, ((Get-Item $zip).Length / 1MB))
-    Get-ChildItem $parts -Filter '*.gguf' | ForEach-Object { Write-Host ("Часть: {0}  ({1:N2} ГиБ)" -f $_.FullName, ($_.Length / 1GB)) }
+    if ($ModelParts) { Get-ChildItem $parts -Filter '*.gguf' | ForEach-Object { Write-Host ("Часть: {0}  ({1:N2} ГиБ)" -f $_.FullName, ($_.Length / 1GB)) } }
 } finally {
     Pop-Location
 }

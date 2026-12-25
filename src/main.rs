@@ -122,10 +122,17 @@ fn ask_cli(vault: &Vault, app_dir: &std::path::Path, questions: &[String]) -> Re
     llm::wait_ready(server.port, Duration::from_secs(300))?;
     println!("модель загружена за {:.1} с", started.elapsed().as_secs_f32());
     let mut history = Vec::new();
+    let mut waiting: Option<String> = None;
     for q in questions {
         println!("\n> {q}");
+        if let Some(title) = waiting.as_ref().filter(|_| agent::about_waiting_card(q)) {
+            println!("  [та же карточка] {title}\n< {}   (без модели)", agent::PRESS_BUTTON);
+            history.push(serde_json::json!({"role": "user", "content": q}));
+            history.push(serde_json::json!({"role": "assistant", "content": agent::PRESS_BUTTON}));
+            continue;
+        }
         let t = std::time::Instant::now();
-        let turn = agent::run_turn(server.port, &history, q, vault, &mut |_| {})?;
+        let turn = agent::run_turn(server.port, &history, "", q, vault, &mut |_| {})?;
         for e in &turn.events {
             match e {
                 agent::Event::Note(n) => println!("  · {n}"),
@@ -135,6 +142,7 @@ fn ask_cli(vault: &Vault, app_dir: &std::path::Path, questions: &[String]) -> Re
                 agent::Event::Propose(c) => {
                     let card = c.card(vault);
                     println!("  [предложение] {}", card.title);
+                    waiting = Some(card.title);
                     for r in card.rows {
                         println!("      {r}");
                     }
@@ -262,8 +270,16 @@ fn strings(items: Vec<String>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(items.into_iter().map(SharedString::from).collect::<Vec<_>>()))
 }
 
+/// Вид записи в форме: 0 — аккаунт, 1 — ключ.
+const FORM_KEY: i32 = 1;
+
 /// Подсказка в форме аккаунта про общий пароль выбранной категории.
 fn form_recalc(s: &App, ui: &AppWindow) {
+    if ui.get_form_kind() == FORM_KEY {
+        ui.set_form_shared(false);
+        ui.set_form_needs_shared(false);
+        return;
+    }
     let v = &s.vault;
     let person = s.form_people.get(ui.get_form_person_index().max(0) as usize).copied().unwrap_or(0);
     let cat = s.form_categories.get(ui.get_form_category_index().max(0) as usize).copied().unwrap_or(0);
@@ -315,6 +331,8 @@ fn open_form(s: &mut App, ui: &AppWindow, edit: Option<u64>) {
     ui.set_form_category_index(idx(&s.form_categories, cat));
     let a = existing.unwrap_or_default();
     ui.set_form_edit(s.form_edit.is_some());
+    ui.set_form_kind(if a.is_key() { FORM_KEY } else { 0 });
+    ui.set_form_keys(a.keys.join("\n").into());
     ui.set_form_service(a.service.into());
     ui.set_form_url(a.url.into());
     ui.set_form_login(a.login.into());
@@ -329,14 +347,19 @@ fn open_form(s: &mut App, ui: &AppWindow, edit: Option<u64>) {
 
 fn save_form(s: &mut App, ui: &AppWindow) -> Result<()> {
     let service = ui.get_form_service().trim().to_string();
+    let is_key = ui.get_form_kind() == FORM_KEY;
     if service.is_empty() {
-        return Err(anyhow!("Впиши название сервиса"));
+        return Err(anyhow!(if is_key { "Впиши название программы или сервиса" } else { "Впиши название сервиса" }));
+    }
+    let keys = if is_key { model::parse_keys(&ui.get_form_keys()) } else { Vec::new() };
+    if is_key && keys.is_empty() {
+        return Err(anyhow!("Впиши хотя бы один ключ"));
     }
     let person = *s.form_people.get(ui.get_form_person_index().max(0) as usize).context("выбери профиль")?;
     let cat = *s.form_categories.get(ui.get_form_category_index().max(0) as usize).context("выбери категорию")?;
     let password = ui.get_form_password().to_string();
     let now = util::now();
-    let shared = s.vault.is_shared_category(cat);
+    let shared = !is_key && s.vault.is_shared_category(cat);
     let old_password = s.form_edit.and_then(|id| s.vault.account(id)).map(|a| a.password.clone());
 
     let mut version = None;
@@ -365,8 +388,9 @@ fn save_form(s: &mut App, ui: &AppWindow) -> Result<()> {
         a.service = service.clone();
         a.url = ui.get_form_url().trim().to_string();
         a.login = ui.get_form_login().trim().to_string();
-        a.password = if shared { String::new() } else { password.clone() };
-        if old_password.as_deref() != Some(password.as_str()) {
+        a.password = if shared || is_key { String::new() } else { password.clone() };
+        a.keys = keys.clone();
+        if !is_key && old_password.as_deref() != Some(password.as_str()) {
             a.password_changed = now.clone();
         }
         a.shared_version = version;
@@ -398,7 +422,7 @@ fn save_form(s: &mut App, ui: &AppWindow) -> Result<()> {
     }
     ui.set_dialog(0);
     ui.set_tab(1);
-    view::status(ui, if s.form_edit.is_some() { "Изменения сохранены" } else { "Аккаунт добавлен" });
+    view::status(ui, if s.form_edit.is_some() { "Изменения сохранены" } else if is_key { "Ключ добавлен" } else { "Аккаунт добавлен" });
     Ok(())
 }
 
@@ -539,6 +563,11 @@ fn run() -> Result<()> {
         clipboard::copy_secret(&pw)?;
         view::status(&u, "Пароль скопирован. Буфер очистится через 30 секунд");
     });
+    on!(ui, app, on_copy_key, |s, u, index| {
+        let key = s.selected_account()?.keys.get(index.max(0) as usize).context("такого ключа уже нет")?.clone();
+        clipboard::copy_secret(&key)?;
+        view::status(&u, "Ключ скопирован. Буфер очистится через 30 секунд");
+    });
     on!(ui, app, on_copy_totp, |s, u| {
         let secret = s.selected_account()?.totp_secret.clone();
         let code = totp::code_at(&secret, totp::unix_now()).context("ключ для кодов не читается")?;
@@ -579,6 +608,18 @@ fn run() -> Result<()> {
     on!(ui, app, on_form_selection_changed, |s, u| {
         form_recalc(s, &u);
     });
+    on!(ui, app, on_form_kind_changed, |s, u| {
+        // новый ключ удобнее сразу положить к остальным ключам
+        if u.get_form_kind() == FORM_KEY && s.category == 0 {
+            let v = &s.vault;
+            let own = || v.categories.iter().find(|c| c.kind == CategoryKind::Individual).map(|c| c.id);
+            if let Some(i) = v.find_category_by_name("Ключи").or_else(own).and_then(|id| s.form_categories.iter().position(|c| *c == id)) {
+                u.set_form_category_index(i as i32);
+            }
+        }
+        u.set_dialog_error(SharedString::new());
+        form_recalc(s, &u);
+    });
     on!(ui, app, on_generate_form_password, |s, u| {
         u.set_form_password(util::generate_password().into());
     });
@@ -589,9 +630,10 @@ fn run() -> Result<()> {
     });
     on!(ui, app, on_ask_delete_account, |s, u| {
         let id = s.form_edit.unwrap_or(s.selected);
-        let name = s.vault.account(id).context("аккаунт не выбран")?.service.clone();
+        let a = s.vault.account(id).context("аккаунт не выбран")?;
+        let (name, is_key) = (a.service.clone(), a.is_key());
         s.confirm = Confirm::DeleteAccount(id);
-        u.set_confirm_title("Удалить аккаунт?".into());
+        u.set_confirm_title(if is_key { "Удалить запись с ключами?".into() } else { "Удалить аккаунт?".into() });
         u.set_confirm_button("Удалить".into());
         u.set_confirm_text(
             format!("«{name}» исчезнет из базы. Прошлая версия базы останется в папке «копии» рядом с ней.").into(),
@@ -807,11 +849,11 @@ fn run() -> Result<()> {
             return Ok(());
         }
         let (person, category) = s.shared_target;
-        let had_accounts = s.vault.accounts.iter().any(|a| a.person_id == person && a.category_id == category);
+        let had_accounts = s.vault.accounts.iter().any(|a| a.person_id == person && a.category_id == category && !a.is_key());
         let n = s.vault.add_shared_version(person, category, &password, &util::now());
         if n == 1 {
             // первый общий пароль: аккаунты без пароля сразу на него
-            for a in s.vault.accounts.iter_mut().filter(|a| a.person_id == person && a.category_id == category && a.shared_version.is_none()) {
+            for a in s.vault.accounts.iter_mut().filter(|a| a.person_id == person && a.category_id == category && a.shared_version.is_none() && !a.is_key()) {
                 a.shared_version = Some(1);
             }
         }
@@ -946,6 +988,9 @@ fn run() -> Result<()> {
     on_chat!(ui, app, on_copy_secret, |s, u, id| {
         chat::copy_secret(s, &u, id as u64)?;
     });
+    on_chat!(ui, app, on_copy_key, |s, u, id, index| {
+        chat::copy_key(s, &u, id as u64, index.max(0) as usize)?;
+    });
     on_chat!(ui, app, on_copy_code, |s, u, id| {
         chat::copy_code(s, &u, id as u64)?;
     });
@@ -972,6 +1017,12 @@ fn run() -> Result<()> {
     });
     on_home!(ui, app, on_copy_password, |s, u, id| {
         let a = s.vault.account(id as u64).context("аккаунт не найден")?;
+        if a.is_key() {
+            clipboard::copy_secret(&a.keys.join("\r\n"))?;
+            let what = if a.keys.len() == 1 { "Ключ" } else { "Все ключи" };
+            view::status(&u, format!("{what} от {} в буфере. Он очистится через 30 секунд", a.service));
+            return Ok(());
+        }
         let pw = s.vault.effective_password(a).unwrap_or_default();
         if pw.is_empty() {
             return Err(anyhow!("У этого аккаунта не задан пароль"));

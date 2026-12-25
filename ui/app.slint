@@ -76,6 +76,9 @@ export struct Detail {
     updated: string,
     login: string,
     share-line: string,
+    // запись с ключами: вместо логина, пароля и кодов показываем ключи
+    is-key: bool,
+    keys: [string],
     bind: string,
     note: string,
     is-old: bool,
@@ -548,6 +551,9 @@ export component AppWindow inherits Window {
     in-out property <int> dialog: 0;
     in-out property <string> dialog-error;
     in property <bool> form-edit;
+    // 0 — аккаунт, 1 — ключ
+    in-out property <int> form-kind;
+    in-out property <string> form-keys;
     in-out property <string> form-service;
     in-out property <string> form-url;
     in-out property <string> form-login;
@@ -590,6 +596,7 @@ export component AppWindow inherits Window {
     callback toggle-password();
     callback copy-login();
     callback copy-password();
+    callback copy-key(int);
     callback copy-totp();
     callback take-code(int);
     callback move-to-latest();
@@ -599,6 +606,7 @@ export component AppWindow inherits Window {
     callback import-excel();
     callback export-excel();
     callback form-selection-changed();
+    callback form-kind-changed();
     callback generate-form-password();
     callback generate-shared-password();
     callback save-account();
@@ -838,7 +846,7 @@ export component AppWindow inherits Window {
                             }
                             IconBtn {
                                 icon: Icons.plus;
-                                label: "Добавить аккаунт";
+                                label: "Добавить аккаунт или ключ";
                                 primary: true;
                                 clicked => {
                                     root.add-account();
@@ -1043,7 +1051,85 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        Card {
+                        if root.detail.is-key: Card {
+                            VerticalLayout {
+                                HorizontalLayout {
+                                    padding: 18px;
+                                    padding-left: 20px;
+                                    padding-right: 20px;
+                                    padding-bottom: 8px;
+                                    spacing: 8px;
+                                    Text {
+                                        text: root.detail.keys.length == 1 ? "Ключ" : "Ключи";
+                                        font-size: 17px;
+                                        font-weight: 600;
+                                        color: Theme.ink;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Btn {
+                                        text: root.password-shown ? "Скрыть" : "Показать";
+                                        icon: root.password-shown ? Icons.eye-off : Icons.eye;
+                                        h: 44px;
+                                        horizontal-stretch: 0;
+                                        clicked => {
+                                            root.toggle-password();
+                                        }
+                                    }
+                                }
+                                for key[i] in root.detail.keys: HorizontalLayout {
+                                    padding-left: 20px;
+                                    padding-right: 20px;
+                                    padding-top: 6px;
+                                    padding-bottom: 6px;
+                                    spacing: 12px;
+                                    if root.detail.keys.length > 1: Text {
+                                        width: 24px;
+                                        text: "\{i + 1}";
+                                        color: Theme.sec;
+                                        font-size: 14px;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: key;
+                                        font-family: Theme.mono;
+                                        font-size: 18px;
+                                        color: Theme.ink;
+                                        vertical-alignment: center;
+                                        wrap: char-wrap;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 0;
+                                        Btn {
+                                            text: "Копировать";
+                                            icon: Icons.copy;
+                                            primary: root.detail.keys.length == 1;
+                                            h: 44px;
+                                            clicked => {
+                                                root.copy-key(i);
+                                            }
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    height: 10px;
+                                }
+                                Divider { }
+                                FieldRow {
+                                    label: "Описание";
+                                    value: root.detail.login;
+                                }
+                                Divider { }
+                                FieldRow {
+                                    label: "Заметка";
+                                    value: root.detail.note;
+                                }
+                            }
+                        }
+
+                        if !root.detail.is-key: Card {
                             VerticalLayout {
                                 FieldRow {
                                     label: "Логин";
@@ -1141,7 +1227,7 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        Card {
+                        if !root.detail.is-key: Card {
                             VerticalLayout {
                                 padding: 18px;
                                 padding-left: 20px;
@@ -1284,7 +1370,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         Text {
-                            text: "Буфер обмена очищается через 30 секунд. Пароли скрыты, пока не нажмёшь «Показать».";
+                            text: "Буфер обмена очищается через 30 секунд. " + (root.detail.is-key ? "Ключи" : "Пароли") + " скрыты, пока не нажмёшь «Показать».";
                             color: Theme.sec;
                             font-size: 13px;
                             wrap: word-wrap;
@@ -1387,20 +1473,27 @@ export component AppWindow inherits Window {
     if root.dialog == 1: DialogShell {
         width: root.width;
         height: root.height;
-        title: root.form-edit ? "Изменить аккаунт" : "Новый аккаунт";
+        title: root.form-kind == 1 ? (root.form-edit ? "Изменить ключ" : "Новый ключ") : (root.form-edit ? "Изменить аккаунт" : "Новый аккаунт");
         error: root.dialog-error;
         card-width: 640px;
+        if !root.form-edit: Segmented {
+            items: ["Аккаунт", "Ключ"];
+            current <=> root.form-kind;
+            picked(i) => {
+                root.form-kind-changed();
+            }
+        }
         HorizontalLayout {
             spacing: 12px;
             VerticalLayout {
                 spacing: 6px;
                 horizontal-stretch: 1;
                 FieldLabel {
-                    text: "Сервис";
+                    text: root.form-kind == 1 ? "Программа или сервис" : "Сервис";
                 }
                 Input {
                     text <=> root.form-service;
-                    placeholder: "Например, Ozon";
+                    placeholder: root.form-kind == 1 ? "Например, Malwarebytes" : "Например, Ozon";
                 }
             }
             VerticalLayout {
@@ -1411,7 +1504,7 @@ export component AppWindow inherits Window {
                 }
                 Input {
                     text <=> root.form-url;
-                    placeholder: "ozon.ru";
+                    placeholder: root.form-kind == 1 ? "malwarebytes.com" : "ozon.ru";
                 }
             }
         }
@@ -1446,14 +1539,25 @@ export component AppWindow inherits Window {
                 }
             }
         }
+        if root.form-kind == 1: VerticalLayout {
+            spacing: 6px;
+            FieldLabel {
+                text: "Ключи, каждый с новой строки";
+            }
+            TextEdit {
+                text <=> root.form-keys;
+                height: 104px;
+                font-size: 16px;
+            }
+        }
         VerticalLayout {
             spacing: 6px;
             FieldLabel {
-                text: "Логин, почта или телефон";
+                text: root.form-kind == 1 ? "Описание, если нужно" : "Логин, почта или телефон";
             }
             Input {
                 text <=> root.form-login;
-                placeholder: "ivan@example.ru";
+                placeholder: root.form-kind == 1 ? "Лицензия Premium на 2 компьютера" : "ivan@example.ru";
             }
         }
         if root.form-shared: Rectangle {
@@ -1479,7 +1583,7 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if !root.form-shared || root.form-needs-shared: VerticalLayout {
+        if root.form-kind == 0 && (!root.form-shared || root.form-needs-shared): VerticalLayout {
             spacing: 6px;
             FieldLabel {
                 text: root.form-needs-shared ? "Общий пароль для этой категории" : "Пароль";
@@ -1501,7 +1605,7 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        VerticalLayout {
+        if root.form-kind == 0: VerticalLayout {
             spacing: 6px;
             FieldLabel {
                 text: "Привязка: куда приходят коды, какой телефон или почта";
@@ -1569,7 +1673,7 @@ export component AppWindow inherits Window {
             }
             Input {
                 text <=> root.form-note;
-                placeholder: "Секретный вопрос, кодовое слово, что угодно";
+                placeholder: root.form-kind == 1 ? "Где куплен, до какого числа действует" : "Секретный вопрос, кодовое слово, что угодно";
             }
         }
         HorizontalLayout {
