@@ -1,5 +1,6 @@
 // Экран поверх окна: создание базы, вход по мастер-паролю и блокировка. Пока он открыт, остальное окно недоступно.
 
+import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons, Icon, Btn, Field } from "theme.slint";
 
 export global LockData {
@@ -117,139 +118,148 @@ export component LockScreen inherits Rectangle {
         : mode == 3 ? "Открыть"
         : "Разблокировать";
 
-    TouchArea { }
+    // до карточек под замком не доходят ни щелчки, ни колесо
+    TouchArea {
+        scroll-event(e) => {
+            accept
+        }
+    }
 
-    VerticalLayout {
-        alignment: center;
-        HorizontalLayout {
+    ScrollView {
+        VerticalLayout {
             alignment: center;
-            Rectangle {
-                width: 480px;
-                background: Theme.surface;
-                border-radius: 16px;
-                border-width: 1px;
-                border-color: Theme.line2;
-                VerticalLayout {
-                    padding: 32px;
-                    spacing: 18px;
-                    HorizontalLayout {
-                        spacing: 12px;
-                        alignment: start;
-                        Rectangle {
-                            width: 40px;
-                            height: 40px;
-                            border-radius: 10px;
-                            background: Theme.ink;
-                            Icon {
-                                d: root.mode == 5 || root.mode == 3 ? Icons.lock : Icons.key;
-                                tint: Theme.bg;
-                                size: 21px;
-                            }
-                        }
-                        Text {
-                            text: "Ключница";
-                            font-size: 19px;
-                            font-weight: 600;
-                            color: Theme.ink;
-                            vertical-alignment: center;
-                        }
-                    }
+            padding-top: 16px;
+            padding-bottom: 16px;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: min(480px, root.width - 32px);
+                    background: Theme.surface;
+                    border-radius: 16px;
+                    border-width: 1px;
+                    border-color: Theme.line2;
                     VerticalLayout {
-                        spacing: 8px;
-                        Text {
-                            text: root.title;
-                            font-size: 24px;
-                            font-weight: 600;
-                            color: Theme.ink;
+                        padding: 32px;
+                        spacing: 18px;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            Rectangle {
+                                width: 40px;
+                                height: 40px;
+                                border-radius: 10px;
+                                background: Theme.ink;
+                                Icon {
+                                    d: root.mode == 5 || root.mode == 3 ? Icons.lock : Icons.key;
+                                    tint: Theme.bg;
+                                    size: 21px;
+                                }
+                            }
+                            Text {
+                                text: "Ключница";
+                                font-size: 19px;
+                                font-weight: 600;
+                                color: Theme.ink;
+                                vertical-alignment: center;
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.title;
+                                font-size: 24px;
+                                font-weight: 600;
+                                color: Theme.ink;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: root.subtitle;
+                                color: Theme.sec;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if root.mode == 1: VerticalLayout {
+                            spacing: 10px;
+                            Choice {
+                                title: "Без пароля";
+                                text: "База хранится открытым файлом. Защита — только физический доступ к накопителю.";
+                                checked: LockData.create-plain;
+                                tone: Theme.good;
+                                tone-bg: Theme.good-bg;
+                                clicked => {
+                                    LockData.create-plain = true;
+                                }
+                            }
+                            Choice {
+                                title: "С мастер-паролем";
+                                text: "Усиленная защита: база и копии шифруются, окно можно заблокировать. Без пароля открыть их невозможно.";
+                                checked: !LockData.create-plain;
+                                clicked => {
+                                    LockData.create-plain = false;
+                                }
+                            }
+                        }
+
+                        if root.mode == 1 && !LockData.create-plain: VerticalLayout {
+                            spacing: 14px;
+                            init => {
+                                first.focus-field();
+                            }
+                            first := Field {
+                                label: "Мастер-пароль";
+                                text <=> LockData.password;
+                                accepted => {
+                                    second.focus-field();
+                                }
+                            }
+                            second := Field {
+                                label: "Ещё раз";
+                                text <=> LockData.password2;
+                                accepted => {
+                                    LockData.submit();
+                                }
+                            }
+                            Text {
+                                text: "Не короче 8 символов, надёжнее всего фраза из нескольких слов. Пароль нужно запомнить: восстановить его нельзя, а без него базу не открыть.";
+                                color: Theme.dim;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if root.mode == 3 || root.mode == 5: VerticalLayout {
+                            init => {
+                                pass.focus-field();
+                            }
+                            pass := Field {
+                                label: root.mode == 5 && LockData.pin-set && !LockData.pin-blocked ? "PIN или мастер-пароль" : "Мастер-пароль";
+                                text <=> LockData.password;
+                                accepted => {
+                                    LockData.submit();
+                                }
+                            }
+                        }
+
+                        if LockData.error != "": Text {
+                            text: LockData.error;
+                            color: Theme.danger;
+                            font-size: 14px;
                             wrap: word-wrap;
                         }
-                        Text {
-                            text: root.subtitle;
-                            color: Theme.sec;
-                            wrap: word-wrap;
-                        }
-                    }
-
-                    if root.mode == 1: VerticalLayout {
-                        spacing: 10px;
-                        Choice {
-                            title: "Без пароля";
-                            text: "База хранится открытым файлом. Защита — только физический доступ к накопителю.";
-                            checked: LockData.create-plain;
-                            tone: Theme.good;
-                            tone-bg: Theme.good-bg;
-                            clicked => {
-                                LockData.create-plain = true;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Rectangle {
+                                horizontal-stretch: 1;
                             }
-                        }
-                        Choice {
-                            title: "С мастер-паролем";
-                            text: "Усиленная защита: база и копии шифруются, окно можно заблокировать. Без пароля открыть их невозможно.";
-                            checked: !LockData.create-plain;
-                            clicked => {
-                                LockData.create-plain = false;
-                            }
-                        }
-                    }
-
-                    if root.mode == 1 && !LockData.create-plain: VerticalLayout {
-                        spacing: 14px;
-                        init => {
-                            first.focus-field();
-                        }
-                        first := Field {
-                            label: "Мастер-пароль";
-                            text <=> LockData.password;
-                            accepted => {
-                                second.focus-field();
-                            }
-                        }
-                        second := Field {
-                            label: "Ещё раз";
-                            text <=> LockData.password2;
-                            accepted => {
-                                LockData.submit();
-                            }
-                        }
-                        Text {
-                            text: "Не короче 8 символов, надёжнее всего фраза из нескольких слов. Пароль нужно запомнить: восстановить его нельзя, а без него базу не открыть.";
-                            color: Theme.dim;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                        }
-                    }
-
-                    if root.mode == 3 || root.mode == 5: VerticalLayout {
-                        init => {
-                            pass.focus-field();
-                        }
-                        pass := Field {
-                            label: root.mode == 5 && LockData.pin-set && !LockData.pin-blocked ? "PIN или мастер-пароль" : "Мастер-пароль";
-                            text <=> LockData.password;
-                            accepted => {
-                                LockData.submit();
-                            }
-                        }
-                    }
-
-                    if LockData.error != "": Text {
-                        text: LockData.error;
-                        color: Theme.danger;
-                        font-size: 14px;
-                        wrap: word-wrap;
-                    }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        Rectangle {
-                            horizontal-stretch: 1;
-                        }
-                        Btn {
-                            text: root.action;
-                            primary: true;
-                            h: 44px;
-                            horizontal-stretch: 0;
-                            clicked => {
-                                LockData.submit();
+                            Btn {
+                                text: root.action;
+                                primary: true;
+                                h: 44px;
+                                horizontal-stretch: 0;
+                                clicked => {
+                                    LockData.submit();
+                                }
                             }
                         }
                     }

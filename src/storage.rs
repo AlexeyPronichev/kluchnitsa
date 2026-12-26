@@ -23,7 +23,7 @@ pub const VAULT_FILE: &str = "база.enc";
 pub const PLAIN_FILE: &str = "база.json";
 pub const SETTINGS_FILE: &str = "настройки.json";
 pub const BACKUP_DIR: &str = "копии";
-const BACKUPS_TO_KEEP: usize = 20;
+const BACKUPS_TO_KEEP: usize = 60;
 
 /// Настройки окна. Лежат отдельно от базы и не шифруются: смена темы — не правка базы.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -60,7 +60,9 @@ pub struct Contents {
 
 impl Contents {
     pub fn decode(plain: &[u8]) -> Result<Contents> {
-        serde_json::from_slice(plain).context("база расшифрована, но её содержимое не читается")
+        let mut contents: Contents = serde_json::from_slice(plain).context("база расшифрована, но её содержимое не читается")?;
+        contents.vault.upgrade();
+        Ok(contents)
     }
 }
 
@@ -102,9 +104,10 @@ impl Store {
         let plain = dir.join(PLAIN_FILE);
         if plain.exists() {
             let text = fs::read_to_string(&plain).with_context(|| format!("не удалось прочитать {}", plain.display()))?;
-            let vault: Vault = serde_json::from_str(&text).with_context(|| {
+            let mut vault: Vault = serde_json::from_str(&text).with_context(|| {
                 format!("файл базы {} повреждён или в неизвестном формате. Прошлые версии лежат в папке «{BACKUP_DIR}» рядом с ним", plain.display())
             })?;
+            vault.upgrade();
             return Ok((store, Opened::Plain(vault)));
         }
         Ok((store, Opened::New))
@@ -209,6 +212,12 @@ impl Store {
         self.write(vault)
     }
 
+    /// Сохранение, после которого что-то исчезает: прежняя база с этим обязательно остаётся в копиях.
+    pub fn save_keeping_copy(&mut self, vault: &mut Vault) -> Result<()> {
+        self.backed_up_this_session = false;
+        self.save(vault)
+    }
+
     /// Заменить слот (новый мастер-пароль) и переписать базу и копии.
     pub fn replace_slot(&mut self, slot: Slot, vault: &Vault) -> Result<()> {
         if !self.is_encrypted() {
@@ -306,8 +315,14 @@ impl Store {
     fn backup(&self, path: &Path) -> Result<()> {
         let dir = self.dir.join(BACKUP_DIR);
         fs::create_dir_all(&dir)?;
-        let name = format!("база-{}.{}", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"), self.ext());
-        fs::copy(path, dir.join(name)).context("не удалось сделать копию базы")?;
+        let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+        let mut target = dir.join(format!("база-{stamp}.{}", self.ext()));
+        let mut n = 2;
+        while target.exists() {
+            target = dir.join(format!("база-{stamp}-{n}.{}", self.ext()));
+            n += 1;
+        }
+        fs::copy(path, target).context("не удалось сделать копию базы")?;
         let mut copies = list(&dir, self.ext());
         copies.sort();
         while copies.len() > BACKUPS_TO_KEEP {
@@ -387,12 +402,15 @@ mod tests {
         let mut v = store2.unlock_with(&env, "master password").unwrap();
         assert_eq!(v.people[0].name, "Тест");
         assert_eq!(v.changes, 2);
-        // вторая сессия делает копию перед первым сохранением, копия тоже зашифрована
+        // каждая сессия делает копию перед первым сохранением, копии тоже зашифрованы;
+        // сделанные в одну секунду не затирают друг друга
         store2.save(&mut v).unwrap();
         let copies = list(&dir.join(BACKUP_DIR), "enc");
-        assert_eq!(copies.len(), 1);
-        let copy = Envelope::parse(&fs::read_to_string(&copies[0]).unwrap()).unwrap();
-        assert!(copy.unlock(crypto::KIND_PASSWORD, "master password").unwrap().is_some());
+        assert_eq!(copies.len(), 2);
+        for path in &copies {
+            let copy = Envelope::parse(&fs::read_to_string(path).unwrap()).unwrap();
+            assert!(copy.unlock(crypto::KIND_PASSWORD, "master password").unwrap().is_some());
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -413,6 +431,25 @@ mod tests {
             let env = Envelope::parse(&fs::read_to_string(&path).unwrap()).unwrap();
             assert!(env.unlock(crypto::KIND_PASSWORD, "first password").unwrap().is_none());
             assert!(env.unlock(crypto::KIND_PASSWORD, "second password").unwrap().is_some());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_deletion_leaves_a_copy() {
+        let dir = temp("deletion");
+        let (mut store, _) = Store::probe(&dir).unwrap();
+        let mut vault = Vault::new_default();
+        store.create_plain(&mut vault).unwrap();
+        for name in ["Первый", "Второй", "Третий"] {
+            vault.people[0].name = name.into();
+            store.save(&mut vault).unwrap();
+            vault.people[0].name = "Пусто".into();
+            store.save_keeping_copy(&mut vault).unwrap();
+        }
+        let copies: Vec<String> = list(&dir.join(BACKUP_DIR), store.ext()).iter().map(|p| fs::read_to_string(p).unwrap()).collect();
+        for name in ["Первый", "Второй", "Третий"] {
+            assert!(copies.iter().any(|t| t.contains(name)), "нет копии с «{name}»");
         }
         let _ = fs::remove_dir_all(&dir);
     }

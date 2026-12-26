@@ -67,6 +67,12 @@ pub struct Account {
     pub password: String,
     /// Версия общего пароля, на которой сейчас аккаунт.
     pub shared_version: Option<u32>,
+    /// К чему привязан аккаунт: телефон и почта, оба необязательны.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub phone: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub email: String,
+    /// Привязка другого вида («Вход через Яндекс ID»). До версии 1.2.0 здесь были и телефон с почтой.
     pub bind: String,
     pub note: String,
     /// Ключ для кодов из приложения-аутентификатора (base32).
@@ -97,6 +103,86 @@ impl Account {
             ""
         }
     }
+
+    /// Текст, по которому запись находится в поиске. Паролей и ключей в нём нет.
+    pub fn search_text(&self) -> String {
+        // телефон ищут в любой записи, поэтому рядом лежат его цифры подряд
+        let digits = |text: &str| crate::search::phone_digits(text).unwrap_or_default();
+        let (phone, login) = (digits(&self.phone), digits(&self.login));
+        [self.kind_words(), &self.service, &self.url, &self.login, &login, &self.phone, &phone, &self.email, &self.bind, &self.note].join(" ")
+    }
+
+    /// Раскладывает прежнюю привязку одной строкой на телефон и почту. Если в строке было
+    /// ещё что-то важное, она остаётся в `bind` целиком.
+    pub fn split_bind(&mut self) {
+        if self.bind.is_empty() || !self.phone.is_empty() || !self.email.is_empty() {
+            return;
+        }
+        let (phone, email, rest) = split_bind(&self.bind);
+        self.phone = phone;
+        self.email = email;
+        self.bind = rest;
+    }
+}
+
+/// Слова, которые только подписывают телефон или почту: без них привязка ничего не теряет.
+const BIND_LABELS: [&str; 19] = [
+    "почта", "почту", "почте", "email", "e", "mail", "телефон", "тел", "номер", "код", "коды", "приходит", "приходят", "по", "смс", "sms", "на", "и",
+    "привязка",
+];
+
+/// «Код по СМС на +7 900 000-12-12» → телефон, почта и остаток. Два телефона или две почты
+/// в одной строке не разбираются: непонятно, какие из них главные.
+pub fn split_bind(text: &str) -> (String, String, String) {
+    let is_email = |w: &str| matches!(w.split_once('@'), Some((name, host)) if !name.is_empty() && host.contains('.') && !host.contains('@'));
+    let word = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let mut emails: Vec<String> = text.split([' ', '\n', '\t', ',', ';']).map(word).filter(|w| is_email(w)).collect();
+    emails.dedup();
+    let mut rest = text.to_string();
+    for e in &emails {
+        rest = rest.replace(e.as_str(), " ");
+    }
+    let mut phones = phones_in(&rest);
+    phones.dedup();
+    for p in &phones {
+        rest = rest.replace(p.as_str(), " ");
+    }
+    if emails.len() > 1 || phones.len() > 1 || (emails.is_empty() && phones.is_empty()) {
+        return (String::new(), String::new(), text.to_string());
+    }
+    let only_labels = rest.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).all(|w| BIND_LABELS.contains(&w));
+    let rest = if only_labels { String::new() } else { text.to_string() };
+    (phones.pop().unwrap_or_default(), emails.pop().unwrap_or_default(), rest)
+}
+
+/// Телефоны в тексте: «+» и 10–15 цифр, 11 цифр с 7 или 8 в начале либо 10 цифр с 9 в начале.
+fn phones_in(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut run = String::new();
+    let mut before = ' ';
+    let mut last = ' ';
+    for c in text.chars().chain(['\n']) {
+        if c.is_ascii_digit() || "+()- \u{a0}".contains(c) {
+            if run.is_empty() {
+                before = last;
+            }
+            run.push(c);
+        } else {
+            let digits: String = run.chars().filter(char::is_ascii_digit).collect();
+            let piece = run.trim_matches(|c: char| !c.is_ascii_digit() && c != '+' && c != '(').trim_end_matches('(').to_string();
+            let glued = (before.is_alphanumeric() && run.starts_with(|c: char| c.is_ascii_digit())) || (c.is_alphanumeric() && run.ends_with(|c: char| c.is_ascii_digit()));
+            let good = match piece.strip_prefix('+') {
+                Some(tail) => (10..=15).contains(&digits.len()) && !tail.contains('+'),
+                None => !piece.contains('+') && ((digits.len() == 11 && digits.starts_with(['7', '8'])) || (digits.len() == 10 && digits.starts_with('9'))),
+            };
+            if good && !glued {
+                out.push(piece);
+            }
+            run.clear();
+        }
+        last = c;
+    }
+    out
 }
 
 /// Ключи из текста: каждый с новой строки. Пустые строки и повторы пропускаются.
@@ -153,6 +239,23 @@ impl Vault {
             v.categories.push(Category { id, name: name.into(), color, kind });
         }
         v
+    }
+
+    /// Приводит базу, сохранённую прошлыми версиями, к нынешнему виду. Вызывается после чтения файла.
+    pub fn upgrade(&mut self) {
+        self.accounts.iter_mut().for_each(Account::split_bind);
+    }
+
+    /// Переставляет категорию на место `to` в списке. `false` — она уже там.
+    pub fn move_category(&mut self, id: u64, to: usize) -> bool {
+        let Some(from) = self.categories.iter().position(|c| c.id == id) else { return false };
+        let to = to.min(self.categories.len() - 1);
+        if from == to {
+            return false;
+        }
+        let category = self.categories.remove(from);
+        self.categories.insert(to, category);
+        true
     }
 
     pub fn alloc_id(&mut self) -> u64 {
@@ -217,6 +320,21 @@ impl Vault {
         } else {
             self.shared.push(SharedPassword { person_id, category_id, versions: vec![entry] });
         }
+    }
+
+    /// Исправляет пароль уже существующей версии (например, опечатку). Дата версии остаётся:
+    /// сам пароль на сайтах не менялся. Возвращает, у скольких аккаунтов он исправился.
+    pub fn fix_shared_version(&mut self, person_id: u64, category_id: u64, version: u32, password: &str) -> Option<usize> {
+        let sp = self.shared.iter_mut().find(|s| s.person_id == person_id && s.category_id == category_id)?;
+        sp.versions.iter_mut().find(|v| v.version == version)?.password = password.to_string();
+        Some(self.accounts_on_version(person_id, category_id, version))
+    }
+
+    pub fn accounts_on_version(&self, person_id: u64, category_id: u64, version: u32) -> usize {
+        self.accounts
+            .iter()
+            .filter(|a| a.person_id == person_id && a.category_id == category_id && self.account_version(a) == Some(version))
+            .count()
     }
 
     pub fn shared_version_password(&self, person_id: u64, category_id: u64, version: u32) -> Option<&str> {
@@ -377,6 +495,65 @@ mod tests {
         let key = Account { keys: vec!["AAAA-1111".into()], ..Default::default() };
         let back: Account = serde_json::from_str(&serde_json::to_string(&key).unwrap()).unwrap();
         assert_eq!(back.keys, key.keys);
+    }
+
+    #[test]
+    fn old_bind_is_split_without_losses() {
+        let cases = [
+            ("Почта ivan@example.ru", ("", "ivan@example.ru", "")),
+            ("Код по СМС на +7 900 000-12-12", ("+7 900 000-12-12", "", "")),
+            ("8 (900) 000-12-12, ivan.p@mail.example.ru", ("8 (900) 000-12-12", "ivan.p@mail.example.ru", "")),
+            ("79000001212@example.ru", ("", "79000001212@example.ru", "")),
+            ("Вход через Яндекс ID", ("", "", "Вход через Яндекс ID")),
+            ("Рабочий телефон +7 900 000-12-12", ("+7 900 000-12-12", "", "Рабочий телефон +7 900 000-12-12")),
+            ("a@example.ru или b@example.ru", ("", "", "a@example.ru или b@example.ru")),
+            ("ИНН 123456789012", ("", "", "ИНН 123456789012")),
+            ("id79000001212", ("", "", "id79000001212")),
+            ("", ("", "", "")),
+        ];
+        for (text, (phone, email, rest)) in cases {
+            assert_eq!(split_bind(text), (phone.to_string(), email.to_string(), rest.to_string()), "{text}");
+        }
+    }
+
+    #[test]
+    fn upgrade_fills_empty_fields_only() {
+        let mut v = Vault::new_default();
+        v.accounts.push(Account { id: 10, bind: "Телефон +7 900 000-12-12".into(), ..Default::default() });
+        v.accounts.push(Account { id: 11, bind: "Почта old@example.ru".into(), email: "new@example.ru".into(), ..Default::default() });
+        v.upgrade();
+        v.upgrade();
+        assert_eq!((v.accounts[0].phone.as_str(), v.accounts[0].bind.as_str()), ("+7 900 000-12-12", ""));
+        assert_eq!((v.accounts[1].email.as_str(), v.accounts[1].bind.as_str()), ("new@example.ru", "Почта old@example.ru"));
+        assert!(crate::search::matches(&v.accounts[0].search_text(), "9000001212"));
+    }
+
+    #[test]
+    fn categories_change_places() {
+        let mut v = Vault::new_default();
+        let ids: Vec<u64> = v.categories.iter().map(|c| c.id).collect();
+        let order = |v: &Vault| v.categories.iter().map(|c| c.id).collect::<Vec<_>>();
+        assert!(v.move_category(ids[2], 0));
+        assert_eq!(order(&v), [ids[2], ids[0], ids[1]]);
+        assert!(v.move_category(ids[2], 99), "дальше конца — значит в конец");
+        assert_eq!(order(&v), ids);
+        assert!(!v.move_category(ids[1], 1));
+        assert!(!v.move_category(777, 0));
+    }
+
+    #[test]
+    fn typo_in_shared_password_is_fixed_in_place() {
+        let (mut v, me, trusted) = vault_with_shared();
+        for n in [1, 1, 2] {
+            let id = v.alloc_id();
+            v.accounts.push(Account { id, person_id: me, category_id: trusted, shared_version: Some(n), ..Default::default() });
+        }
+        assert_eq!(v.fix_shared_version(me, trusted, 1, "old-pass-1"), Some(2));
+        assert_eq!(v.shared_version_password(me, trusted, 1), Some("old-pass-1"));
+        assert_eq!(v.shared_version_password(me, trusted, 2), Some("new-pass"));
+        assert_eq!(v.shared_version(me, trusted, 1).unwrap().created, "t1", "дата версии не меняется");
+        assert_eq!(v.latest_version(me, trusted), Some(2), "новая версия не появилась");
+        assert_eq!(v.fix_shared_version(me, trusted, 9, "x"), None);
     }
 
     #[test]

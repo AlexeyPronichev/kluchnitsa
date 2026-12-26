@@ -19,6 +19,7 @@ mod util;
 mod view;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -43,9 +44,19 @@ pub struct App {
     pub form_people: Vec<u64>,
     pub form_categories: Vec<u64>,
     pub shared_target: (u64, u64),
+    /// Версии общего пароля в окне правки, новые первыми.
+    pub shared_versions: Vec<u32>,
+    /// Что напечатано в окне общего пароля на каждой вкладке и версии и какая из них открыта:
+    /// при переключении набранное не теряется.
+    pub shared_typed: HashMap<(i32, i32), SharedString>,
+    pub shared_shown: (i32, i32),
     pub person_edit: Option<u64>,
     pub category_edit: Option<u64>,
     pub confirm: Confirm,
+    /// Окно, из которого спросили подтверждение: «Отмена» возвращает в него.
+    pub confirm_from: i32,
+    /// Аккаунт, для которого открыто окно кодов: пока оно открыто, выбор в списке мог смениться.
+    pub codes_for: u64,
     pub home_query: String,
     pub totp_window: u64,
     pub chat: chat::Chat,
@@ -58,6 +69,7 @@ pub enum Confirm {
     DeleteAccount(u64),
     DeletePerson(u64),
     DeleteCategory(u64),
+    RemoveTotp(u64),
 }
 
 thread_local! {
@@ -88,6 +100,11 @@ impl App {
         self.store.save(&mut self.vault)
     }
 
+    /// Сохранить удаление или замену: прежняя база останется в папке «копии».
+    fn save_keeping_copy(&mut self) -> Result<()> {
+        self.store.save_keeping_copy(&mut self.vault)
+    }
+
     fn selected_account(&self) -> Result<&Account> {
         self.vault.account(self.selected).ok_or_else(|| anyhow!("аккаунт не выбран"))
     }
@@ -107,15 +124,17 @@ struct Args {
     query: Option<String>,
     /// Для разработки: задать ассистенту вопросы без окна и напечатать ход разговора.
     ask: Vec<String>,
+    /// Для `--ask`: каждый вопрос задаётся в новом разговоре.
+    fresh: bool,
     /// Для разработки: открыть вкладку ассистента и сразу задать вопрос.
     chat: Option<String>,
     /// Для разработки и `--ask`: мастер-пароль без окна входа (только на выдуманных данных).
     password: Option<String>,
 }
 
-/// Проверка ассистента из командной строки: вопросы по очереди, с общей историей.
+/// Проверка ассистента из командной строки: вопросы по очереди, с общей историей или каждый в новом разговоре.
 /// Изменения не применяются: печатаются только карточки, которые увидел бы пользователь.
-fn ask_cli(vault: &Vault, app_dir: &std::path::Path, questions: &[String]) -> Result<()> {
+fn ask_cli(vault: &Vault, app_dir: &std::path::Path, questions: &[String], fresh: bool) -> Result<()> {
     let files = llm::find_files(app_dir)?;
     let server = llm::start(&files)?;
     let started = std::time::Instant::now();
@@ -124,6 +143,10 @@ fn ask_cli(vault: &Vault, app_dir: &std::path::Path, questions: &[String]) -> Re
     let mut history = Vec::new();
     let mut waiting: Option<String> = None;
     for q in questions {
+        if fresh {
+            history.clear();
+            waiting = None;
+        }
         println!("\n> {q}");
         if let Some(title) = waiting.as_ref().filter(|_| agent::about_waiting_card(q)) {
             println!("  [та же карточка] {title}\n< {}   (без модели)", agent::PRESS_BUTTON);
@@ -132,7 +155,7 @@ fn ask_cli(vault: &Vault, app_dir: &std::path::Path, questions: &[String]) -> Re
             continue;
         }
         let t = std::time::Instant::now();
-        let turn = agent::run_turn(server.port, &history, "", q, vault, &mut |_| {})?;
+        let turn = agent::run_turn(server.port, &history, "", q, vault, &mut |_| true)?;
         for e in &turn.events {
             match e {
                 agent::Event::Note(n) => println!("  · {n}"),
@@ -164,6 +187,7 @@ fn parse_args() -> Result<Args> {
     let mut select = None;
     let mut query = None;
     let mut ask = Vec::new();
+    let mut fresh = false;
     let mut chat = None;
     let mut password = None;
     let mut it = std::env::args().skip(1);
@@ -174,6 +198,7 @@ fn parse_args() -> Result<Args> {
             "--select" => select = Some(it.next().context("после --select нужно название сервиса")?),
             "--query" => query = Some(it.next().context("после --query нужен текст поиска")?),
             "--ask" => ask.push(it.next().context("после --ask нужен вопрос")?),
+            "--fresh" => fresh = true,
             "--chat" => chat = Some(it.next().context("после --chat нужен вопрос")?),
             "--password" => password = Some(it.next().context("после --password нужен пароль")?),
             other => return Err(anyhow!("непонятный параметр запуска: {other}")),
@@ -187,7 +212,7 @@ fn parse_args() -> Result<Args> {
             exe.parent().map(|p| p.join("data")).context("не удалось найти папку программы")?
         }
     };
-    Ok(Args { data_dir, demo, select, query, ask, chat, password })
+    Ok(Args { data_dir, demo, select, query, ask, fresh, chat, password })
 }
 
 fn main() {
@@ -255,16 +280,54 @@ macro_rules! on_global {
     }};
 }
 
+/// Что показывает хранилище, когда всё сразу не помещается.
+const PANE_LIST: i32 = 1;
+const PANE_CARD: i32 = 2;
+
+/// Что исчезнет вместе с профилем или категорией. `None` — ничего.
+fn goes_too(accounts: usize, shared: usize) -> Option<String> {
+    let mut parts = Vec::new();
+    if accounts > 0 {
+        parts.push(format!("аккаунты ({accounts})"));
+    }
+    if shared > 0 {
+        parts.push(format!("общие пароли ({shared})"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" и "))
+}
+
+fn with_accounts(n: usize) -> String {
+    if n == 0 { String::new() } else { format!(" вместе с аккаунтами: {n}") }
+}
+
 /// Открыть хранилище на нужном профиле, категории и аккаунте.
 fn open_in_vault(s: &mut App, ui: &AppWindow, person: u64, category: u64, account: u64) {
     s.person = person;
     s.category = category;
     s.selected = account;
     s.shown = false;
-    s.search.clear();
-    ui.set_search_text(SharedString::new());
+    clear_search(s, ui);
+    ui.set_pane(if account == 0 { PANE_LIST } else { PANE_CARD });
     ui.set_tab(1);
 }
+
+/// Новая запись должна быть видна: поиск, под который она не подходит, сбрасывается.
+fn clear_search(s: &mut App, ui: &AppWindow) {
+    s.search.clear();
+    ui.set_search_text(SharedString::new());
+}
+
+/// Показать окно подтверждения поверх того, что сейчас открыто.
+fn ask(s: &mut App, ui: &AppWindow, what: Confirm, title: String, text: String) {
+    s.confirm = what;
+    s.confirm_from = ui.get_dialog();
+    ui.set_confirm_title(title.into());
+    ui.set_confirm_text(text.into());
+    ui.set_confirm_button("Удалить".into());
+    ui.set_dialog(DIALOG_CONFIRM);
+}
+
+const DIALOG_CONFIRM: i32 = 7;
 
 fn strings(items: Vec<String>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(items.into_iter().map(SharedString::from).collect::<Vec<_>>()))
@@ -286,13 +349,21 @@ fn form_recalc(s: &App, ui: &AppWindow) {
     let shared = v.is_shared_category(cat);
     ui.set_form_shared(shared);
     ui.set_form_needs_shared(false);
+    let account = s.form_edit.and_then(|id| v.account(id));
     if !shared {
         ui.set_form_shared_info(SharedString::new());
+        // из категории с общим паролем аккаунт уходит со своим нынешним паролем
+        if let Some(password) = account.filter(|_| ui.get_form_password().is_empty()).and_then(|a| v.effective_password(a)) {
+            ui.set_form_password(password.into());
+        }
         return;
     }
     let person_name = v.person(person).map(|p| p.name.clone()).unwrap_or_default();
     let cat_name = v.category(cat).map(|c| c.name.clone()).unwrap_or_default();
-    let editing = s.form_edit.and_then(|id| v.account(id)).filter(|a| a.person_id == person && a.category_id == cat);
+    let editing = account.filter(|a| a.person_id == person && a.category_id == cat);
+    let own = account.filter(|a| !a.password.is_empty() && !v.is_shared_category(a.category_id)).map(|a| a.password.as_str());
+    // свой пароль может оказаться одной из версий общего: аккаунт на ней и останется
+    let same = own.and_then(|password| v.find_shared_version_by_password(person, cat, password));
     let info = match (v.latest_version(person, cat), editing) {
         (Some(latest), Some(a)) => {
             let cur = v.account_version(a).unwrap_or(latest);
@@ -302,13 +373,87 @@ fn form_recalc(s: &App, ui: &AppWindow) {
                 format!("Общий пароль «{cat_name}» ({person_name}), версия v{cur}. Сменить его можно на карточке «{cat_name}» слева.")
             }
         }
-        (Some(latest), None) => format!("Аккаунт получит общий пароль «{cat_name}» ({person_name}), текущую версию v{latest}."),
+        (Some(_), None) if same.is_some() => {
+            format!("Нынешний пароль аккаунта — это общий пароль «{cat_name}» ({person_name}), версия v{}. На ней он и останется.", same.unwrap_or(0))
+        }
+        (Some(latest), None) => format!(
+            "Аккаунт получит общий пароль «{cat_name}» ({person_name}), текущую версию v{latest}.{}",
+            if own.is_some() { " Его нынешний свой пароль заменится." } else { "" }
+        ),
         (None, _) => {
             ui.set_form_needs_shared(true);
             format!("В профиле «{person_name}» ещё нет общего пароля для категории «{cat_name}». Задай его: он подойдёт всем аккаунтам этой категории.")
         }
     };
     ui.set_form_shared_info(info.into());
+}
+
+/// В окне общего пароля исправляем уже сохранённую версию, а не заводим новую.
+const SHARED_FIX: i32 = 1;
+
+/// Подсказка и пароль в окне общего пароля: новая версия или исправление старой.
+fn shared_recalc(s: &App, ui: &AppWindow) {
+    let v = &s.vault;
+    let (person, category) = s.shared_target;
+    let person_name = v.person(person).map(|p| p.name.clone()).unwrap_or_default();
+    ui.set_dialog_error(SharedString::new());
+    if ui.get_shared_mode() == SHARED_FIX {
+        let Some(version) = shared_version_in_form(s, ui) else { return };
+        let n = v.accounts_on_version(person, category, version);
+        let who = match n {
+            0 => "Аккаунтов на ней сейчас нет.".to_string(),
+            n => format!("Исправленный пароль сразу появится у всех, кто на ней: {n} {}.", util::plural(n, "аккаунт", "аккаунта", "аккаунтов")),
+        };
+        ui.set_shared_info(
+            format!("Если при вводе ошибся, исправь здесь: версия v{version} останется той же. {who} Если пароль сменился на самих сайтах, выбери «Новый пароль».").into(),
+        );
+        ui.set_shared_password(v.shared_version_password(person, category, version).unwrap_or_default().into());
+        return;
+    }
+    let info = match v.latest_version(person, category) {
+        Some(latest) => format!(
+            "В профиле «{person_name}» появится версия v{}. Аккаунты останутся на прежнем пароле, пока ты не перенесёшь каждый, сменив пароль на сайте.",
+            latest + 1
+        ),
+        None => format!("Пароль для всех аккаунтов профиля «{person_name}» в этой категории."),
+    };
+    ui.set_shared_info(info.into());
+    ui.set_shared_password(SharedString::new());
+}
+
+/// Другая вкладка или версия в окне общего пароля.
+fn shared_switch(s: &mut App, ui: &AppWindow) {
+    let mode = ui.get_shared_mode();
+    let now = (mode, if mode == SHARED_FIX { ui.get_shared_version_index() } else { 0 });
+    if now == s.shared_shown {
+        return;
+    }
+    s.shared_typed.insert(s.shared_shown, ui.get_shared_password());
+    s.shared_shown = now;
+    shared_recalc(s, ui);
+    if let Some(typed) = s.shared_typed.get(&now) {
+        ui.set_shared_password(typed.clone());
+    }
+}
+
+fn shared_version_in_form(s: &App, ui: &AppWindow) -> Option<u32> {
+    s.shared_versions.get(ui.get_shared_version_index().max(0) as usize).copied()
+}
+
+/// Сохранить исправленный пароль версии. Ошибки ввода показываются в самом окне.
+fn fix_shared(s: &mut App, ui: &AppWindow, password: &str) -> Result<()> {
+    let version = shared_version_in_form(s, ui).context("версия не выбрана")?;
+    let (person, category) = s.shared_target;
+    if s.vault.shared_version_password(person, category, version) == Some(password) {
+        ui.set_dialog_error("Пароль не изменился".into());
+        return Ok(());
+    }
+    let n = s.vault.fix_shared_version(person, category, version, password).context("этой версии уже нет")?;
+    s.save_keeping_copy()?;
+    ui.set_dialog(0);
+    let tail = if n == 0 { String::new() } else { format!(" у {n} {}", util::plural(n, "аккаунта", "аккаунтов", "аккаунтов")) };
+    view::status(ui, format!("Пароль версии v{version} исправлен{tail}"));
+    Ok(())
 }
 
 fn open_form(s: &mut App, ui: &AppWindow, edit: Option<u64>) {
@@ -337,6 +482,9 @@ fn open_form(s: &mut App, ui: &AppWindow, edit: Option<u64>) {
     ui.set_form_url(a.url.into());
     ui.set_form_login(a.login.into());
     ui.set_form_password(a.password.into());
+    ui.set_form_phone(a.phone.into());
+    ui.set_form_email(a.email.into());
+    ui.set_form_has_bind(!a.bind.is_empty());
     ui.set_form_bind(a.bind.into());
     ui.set_form_color(a.color.map(|c| c as i32).unwrap_or(-1));
     ui.set_form_note(a.note.into());
@@ -360,7 +508,11 @@ fn save_form(s: &mut App, ui: &AppWindow) -> Result<()> {
     let password = ui.get_form_password().to_string();
     let now = util::now();
     let shared = !is_key && s.vault.is_shared_category(cat);
-    let old_password = s.form_edit.and_then(|id| s.vault.account(id)).map(|a| a.password.clone());
+    let old = s.form_edit.and_then(|id| s.vault.account(id));
+    let old_password = old.and_then(|a| s.vault.effective_password(a));
+    let old_since = old.map(|a| s.vault.password_since(a)).unwrap_or_default();
+    // свой пароль заменяется общим, другим своим или ключами
+    let loses_password = old.is_some_and(|a| !a.password.is_empty() && (shared || is_key || a.password != password));
 
     let mut version = None;
     if shared {
@@ -371,7 +523,10 @@ fn save_form(s: &mut App, ui: &AppWindow) -> Result<()> {
                     .and_then(|id| s.vault.account(id))
                     .filter(|a| a.person_id == person && a.category_id == cat)
                     .and_then(|a| s.vault.account_version(a));
-                version = Some(keep.unwrap_or(latest));
+                let same = old
+                    .filter(|a| !a.password.is_empty())
+                    .and_then(|a| s.vault.find_shared_version_by_password(person, cat, &a.password));
+                version = Some(keep.or(same).unwrap_or(latest));
             }
             None => {
                 if password.trim().is_empty() {
@@ -390,12 +545,14 @@ fn save_form(s: &mut App, ui: &AppWindow) -> Result<()> {
         a.login = ui.get_form_login().trim().to_string();
         a.password = if shared || is_key { String::new() } else { password.clone() };
         a.keys = keys.clone();
-        if !is_key && old_password.as_deref() != Some(password.as_str()) {
-            a.password_changed = now.clone();
+        if !is_key && !shared {
+            a.password_changed = if old_password.as_deref() == Some(password.as_str()) { old_since.clone() } else { now.clone() };
         }
         a.shared_version = version;
+        a.phone = ui.get_form_phone().trim().to_string();
+        a.email = ui.get_form_email().trim().to_string();
         a.bind = ui.get_form_bind().trim().to_string();
-        a.note = ui.get_form_note().trim().to_string();
+        a.note = util::plain_lines(&ui.get_form_note());
         a.color = Some(ui.get_form_color()).filter(|c| *c >= 0).map(|c| c.min(view::PALETTE_SIZE as i32 - 1) as u8);
         a.updated = now.clone();
     };
@@ -413,14 +570,22 @@ fn save_form(s: &mut App, ui: &AppWindow) -> Result<()> {
             id
         }
     };
-    s.save()?;
+    if loses_password {
+        s.save_keeping_copy()?;
+    } else {
+        s.save()?;
+    }
     s.person = person;
     s.selected = id;
     s.shown = false;
     if s.category != 0 && s.category != cat {
         s.category = 0;
     }
+    if s.vault.account(id).is_some_and(|a| !view::matches(a, &s.search)) {
+        clear_search(s, ui);
+    }
     ui.set_dialog(0);
+    ui.set_pane(PANE_CARD);
     ui.set_tab(1);
     view::status(ui, if s.form_edit.is_some() { "Изменения сохранены" } else if is_key { "Ключ добавлен" } else { "Аккаунт добавлен" });
     Ok(())
@@ -477,7 +642,7 @@ fn run() -> Result<()> {
             return Err(anyhow!("база зашифрована: для --ask нужен --password"));
         }
         let app_dir = store.dir.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| store.dir.clone());
-        return ask_cli(&vault, &app_dir, &args.ask);
+        return ask_cli(&vault, &app_dir, &args.ask, args.fresh);
     }
 
     let settings = store.load_settings();
@@ -505,9 +670,14 @@ fn run() -> Result<()> {
         form_people: Vec::new(),
         form_categories: Vec::new(),
         shared_target: (0, 0),
+        shared_versions: Vec::new(),
+        shared_typed: HashMap::new(),
+        shared_shown: (0, 0),
         person_edit: None,
         category_edit: None,
         confirm: Confirm::Nothing,
+        confirm_from: 0,
+        codes_for: 0,
         home_query: args.query.clone().unwrap_or_default(),
         totp_window: 0,
         chat: chat::Chat::new(app_dir),
@@ -519,8 +689,16 @@ fn run() -> Result<()> {
         ui.global::<HomeData>().set_query(q.into());
     }
     if preselect.is_some() {
+        ui.set_pane(PANE_CARD);
         ui.set_tab(1);
     }
+    ui.global::<Edit>().on_pasted(|text, from, to, one_line| {
+        let clean = clipboard::text().and_then(|clip| util::pasted(&text, from.max(0) as usize, to.max(0) as usize, &clip, one_line));
+        match clean {
+            Some((text, caret)) => Pasted { own: true, text: text.into(), caret: caret as i32 },
+            None => Pasted::default(),
+        }
+    });
     view::refresh(&mut app.borrow_mut(), &ui);
 
     // ---- навигация ----
@@ -622,6 +800,7 @@ fn run() -> Result<()> {
     });
     on!(ui, app, on_generate_form_password, |s, u| {
         u.set_form_password(util::generate_password().into());
+        u.set_dialog_error(SharedString::new());
     });
     on!(ui, app, on_save_account, |s, u| {
         if let Err(e) = save_form(s, &u) {
@@ -632,17 +811,23 @@ fn run() -> Result<()> {
         let id = s.form_edit.unwrap_or(s.selected);
         let a = s.vault.account(id).context("аккаунт не выбран")?;
         let (name, is_key) = (a.service.clone(), a.is_key());
-        s.confirm = Confirm::DeleteAccount(id);
-        u.set_confirm_title(if is_key { "Удалить запись с ключами?".into() } else { "Удалить аккаунт?".into() });
-        u.set_confirm_button("Удалить".into());
-        u.set_confirm_text(
-            format!("«{name}» исчезнет из базы. Прошлая версия базы останется в папке «копии» рядом с ней.").into(),
-        );
-        u.set_dialog(7);
+        let title = if is_key { "Удалить запись с ключами?" } else { "Удалить аккаунт?" };
+        let text = format!("«{name}» исчезнет из базы. Прошлая версия базы останется в папке «копии» рядом с ней.");
+        ask(s, &u, Confirm::DeleteAccount(id), title.into(), text);
     });
     on!(ui, app, on_confirm_yes, |s, u| {
         let message = match std::mem::replace(&mut s.confirm, Confirm::Nothing) {
             Confirm::Nothing => return Ok(()),
+            Confirm::RemoveTotp(id) => {
+                let a = s.vault.account_mut(id).context("аккаунт уже удалён")?;
+                a.totp_secret.clear();
+                a.updated = util::now();
+                let message = format!("Ключ для кодов «{}» удалён", a.service);
+                s.save_keeping_copy()?;
+                u.set_dialog(0);
+                view::status(&u, message);
+                return Ok(());
+            }
             Confirm::DeleteAccount(id) => {
                 let name = s.vault.account(id).map(|a| a.service.clone()).unwrap_or_default();
                 s.vault.delete_account(id);
@@ -658,7 +843,7 @@ fn run() -> Result<()> {
                     s.category = 0;
                 }
                 s.selected = 0;
-                format!("«{name}» удалён вместе с аккаунтами: {n}")
+                format!("«{name}» удалён{}", with_accounts(n))
             }
             Confirm::DeleteCategory(id) => {
                 let name = s.vault.category(id).map(|c| c.name.clone()).unwrap_or_default();
@@ -667,11 +852,12 @@ fn run() -> Result<()> {
                     s.category = 0;
                 }
                 s.selected = 0;
-                format!("Категория «{name}» удалена вместе с аккаунтами: {n}")
+                format!("Категория «{name}» удалена{}", with_accounts(n))
             }
         };
-        s.save()?;
+        s.save_keeping_copy()?;
         u.set_dialog(0);
+        u.set_pane(PANE_LIST);
         view::status(&u, message);
     });
 
@@ -719,7 +905,9 @@ fn run() -> Result<()> {
         s.person = id;
         s.category = 0;
         s.selected = 0;
+        clear_search(s, &u);
         u.set_dialog(0);
+        u.set_pane(PANE_LIST);
         u.set_tab(1);
         view::status(&u, format!("«{name}» добавлен"));
     });
@@ -731,16 +919,10 @@ fn run() -> Result<()> {
         }
         let name = s.vault.person(id).map(|p| p.name.clone()).unwrap_or_default();
         let n = s.vault.accounts.iter().filter(|a| a.person_id == id).count();
-        let what = if n == 0 {
-            "Аккаунтов в этом профиле нет.".to_string()
-        } else {
-            format!("Вместе с ним уйдут {n} {} и его общие пароли.", util::plural(n, "аккаунт", "аккаунта", "аккаунтов"))
-        };
-        s.confirm = Confirm::DeletePerson(id);
-        u.set_confirm_title(format!("Удалить «{name}»?").into());
-        u.set_confirm_button("Удалить".into());
-        u.set_confirm_text(format!("{what} Прошлая версия базы останется в папке «копии».").into());
-        u.set_dialog(7);
+        let shared = s.vault.shared.iter().filter(|x| x.person_id == id).count();
+        let what = goes_too(n, shared).map(|x| format!("Вместе с ним исчезнут {x}.")).unwrap_or("Аккаунтов в этом профиле нет.".into());
+        let text = format!("{what} Прошлая версия базы останется в папке «копии».");
+        ask(s, &u, Confirm::DeletePerson(id), format!("Удалить «{name}»?"), text);
     });
     on!(ui, app, on_add_category, |s, u| {
         s.category_edit = None;
@@ -758,6 +940,8 @@ fn run() -> Result<()> {
         u.set_category_shared(c.kind == CategoryKind::Shared);
         let kind = if c.kind == CategoryKind::Shared { "общий пароль на всю категорию" } else { "свой пароль у каждого аккаунта" };
         u.set_category_kind_note(format!("Пароли в этой категории: {kind}. Вид категории после создания не меняется.").into());
+        u.set_category_place(s.vault.categories.iter().position(|c| c.id == id as u64).unwrap_or(0) as i32);
+        u.set_category_total(s.vault.categories.len() as i32);
         s.category_edit = Some(id as u64);
         u.set_category_edit(true);
         u.set_dialog_error(SharedString::new());
@@ -769,6 +953,10 @@ fn run() -> Result<()> {
             u.set_dialog_error("Впиши название".into());
             return Ok(());
         }
+        if name.to_lowercase() == "все" {
+            u.set_dialog_error("«Все» — это полный список. Выбери другое название".into());
+            return Ok(());
+        }
         if s.vault.find_category_by_name(&name).is_some_and(|other| Some(other) != s.category_edit) {
             u.set_dialog_error("Категория с таким названием уже есть".into());
             return Ok(());
@@ -778,6 +966,7 @@ fn run() -> Result<()> {
             let c = s.vault.categories.iter_mut().find(|c| c.id == id).context("категория уже удалена")?;
             c.name = name.clone();
             c.color = color;
+            s.vault.move_category(id, u.get_category_place().max(0) as usize);
             s.save()?;
             u.set_dialog(0);
             view::status(&u, "Изменения сохранены");
@@ -789,9 +978,16 @@ fn run() -> Result<()> {
         s.save()?;
         s.category = id;
         s.selected = 0;
+        clear_search(s, &u);
         u.set_dialog(0);
+        u.set_pane(PANE_LIST);
         u.set_tab(1);
         view::status(&u, format!("Категория «{name}» создана"));
+    });
+    on!(ui, app, on_move_category, |s, u, id, place| {
+        if s.vault.move_category(id as u64, place.max(0) as usize) {
+            s.save()?;
+        }
     });
     on!(ui, app, on_ask_delete_category, |s, u| {
         let id = s.category_edit.context("категория не выбрана")?;
@@ -801,16 +997,10 @@ fn run() -> Result<()> {
         }
         let name = s.vault.category(id).map(|c| c.name.clone()).unwrap_or_default();
         let n = s.vault.accounts.iter().filter(|a| a.category_id == id).count();
-        let what = if n == 0 {
-            "Аккаунтов в ней нет.".to_string()
-        } else {
-            format!("Вместе с ней во всех профилях уйдут {n} {} и общие пароли этой категории.", util::plural(n, "аккаунт", "аккаунта", "аккаунтов"))
-        };
-        s.confirm = Confirm::DeleteCategory(id);
-        u.set_confirm_title(format!("Удалить категорию «{name}»?").into());
-        u.set_confirm_button("Удалить".into());
-        u.set_confirm_text(format!("{what} Прошлая версия базы останется в папке «копии».").into());
-        u.set_dialog(7);
+        let shared = s.vault.shared.iter().filter(|x| x.category_id == id).count();
+        let what = goes_too(n, shared).map(|x| format!("Вместе с ней во всех профилях исчезнут {x}.")).unwrap_or("Аккаунтов в ней нет.".into());
+        let text = format!("{what} Прошлая версия базы останется в папке «копии».");
+        ask(s, &u, Confirm::DeleteCategory(id), format!("Удалить категорию «{name}»?"), text);
     });
 
     // ---- общие пароли ----
@@ -818,37 +1008,48 @@ fn run() -> Result<()> {
         let (person, category) = (person as u64, category as u64);
         s.shared_target = (person, category);
         let v = &s.vault;
-        let person_name = v.person(person).map(|p| p.name.clone()).unwrap_or_default();
         let cat_name = v.category(category).map(|c| c.name.clone()).unwrap_or_default();
-        let (title, info) = match v.latest_version(person, category) {
-            Some(latest) => (
-                format!("Новый общий пароль «{cat_name}»"),
-                format!(
-                    "В профиле «{person_name}» появится версия v{}. Аккаунты останутся на v{latest}, пока ты не перенесёшь каждый, сменив пароль на сайте.",
-                    latest + 1
-                ),
-            ),
-            None => (
-                format!("Общий пароль «{cat_name}»"),
-                format!("Пароль для всех аккаунтов профиля «{person_name}» в этой категории."),
-            ),
-        };
-        u.set_shared_title(title.into());
-        u.set_shared_info(info.into());
-        u.set_shared_password(SharedString::new());
-        u.set_dialog_error(SharedString::new());
+        let mut versions: Vec<(u32, String)> = v
+            .shared_for(person, category)
+            .iter()
+            .flat_map(|x| &x.versions)
+            .map(|x| {
+                let n = v.accounts_on_version(person, category, x.version);
+                (x.version, format!("v{} · с {} · {n} {}", x.version, util::human_date(&x.created), util::plural(n, "аккаунт", "аккаунта", "аккаунтов")))
+            })
+            .collect();
+        versions.sort_by(|a, b| b.0.cmp(&a.0));
+        u.set_shared_title(format!("Общий пароль «{cat_name}»").into());
+        u.set_shared_versions(strings(versions.iter().map(|x| x.1.clone()).collect()));
+        u.set_shared_version_index(0);
+        u.set_shared_mode(0);
+        s.shared_versions = versions.into_iter().map(|x| x.0).collect();
+        s.shared_typed.clear();
+        s.shared_shown = (0, 0);
+        shared_recalc(s, &u);
         u.set_dialog(4);
+    });
+    on!(ui, app, on_shared_mode_changed, |s, u| {
+        shared_switch(s, &u);
     });
     on!(ui, app, on_generate_shared_password, |s, u| {
         u.set_shared_password(util::generate_password().into());
+        u.set_dialog_error(SharedString::new());
     });
     on!(ui, app, on_save_shared, |s, u| {
         let password = u.get_shared_password().to_string();
         if password.trim().is_empty() {
-            u.set_dialog_error("Впиши пароль или нажми «Сгенерировать»".into());
+            u.set_dialog_error(if u.get_shared_mode() == SHARED_FIX { "Впиши пароль" } else { "Впиши пароль или нажми «Сгенерировать»" }.into());
             return Ok(());
         }
+        if u.get_shared_mode() == SHARED_FIX {
+            return fix_shared(s, &u, &password);
+        }
         let (person, category) = s.shared_target;
+        if let Some(latest) = s.vault.latest_version(person, category).filter(|x| s.vault.shared_version_password(person, category, *x) == Some(password.as_str())) {
+            u.set_dialog_error(format!("Это и есть текущий пароль, версия v{latest}").into());
+            return Ok(());
+        }
         let had_accounts = s.vault.accounts.iter().any(|a| a.person_id == person && a.category_id == category && !a.is_key());
         let n = s.vault.add_shared_version(person, category, &password, &util::now());
         if n == 1 {
@@ -869,7 +1070,9 @@ fn run() -> Result<()> {
 
     // ---- одноразовые коды ----
     on!(ui, app, on_open_codes, |s, u| {
-        s.selected_account()?;
+        let a = s.selected_account()?;
+        u.set_codes_owner(a.service.clone().into());
+        s.codes_for = a.id;
         u.set_codes_text(SharedString::new());
         u.set_dialog_error(SharedString::new());
         u.set_dialog(5);
@@ -881,39 +1084,45 @@ fn run() -> Result<()> {
             return Ok(());
         }
         let n = codes.len();
-        let a = s.selected_account_mut()?;
+        let a = s.vault.account_mut(s.codes_for).context("аккаунт уже удалён")?;
         a.backup_codes = codes.into_iter().map(|code| BackupCode { code, used: false }).collect();
         a.updated = util::now();
-        s.save()?;
+        s.save_keeping_copy()?;
         u.set_dialog(0);
         view::status(&u, format!("Сохранено резервных кодов: {n}"));
     });
     on!(ui, app, on_open_totp, |s, u| {
-        let exists = !s.selected_account()?.totp_secret.is_empty();
-        u.set_totp_exists(exists);
+        let a = s.selected_account()?;
+        u.set_codes_owner(a.service.clone().into());
+        u.set_totp_exists(!a.totp_secret.is_empty());
+        s.codes_for = a.id;
         u.set_totp_input(SharedString::new());
         u.set_dialog_error(SharedString::new());
         u.set_dialog(6);
     });
     on!(ui, app, on_save_totp, |s, u| {
+        if let Some(what) = totp::unusual(&u.get_totp_input()) {
+            u.set_dialog_error(format!("Ссылка для кодов другого вида ({what}). Ключница считает только обычные: 6 цифр, шаг 30 секунд, SHA-1").into());
+            return Ok(());
+        }
         let Some(secret) = totp::normalize_secret(&u.get_totp_input()) else {
             u.set_dialog_error("Ключ не читается. Нужны буквы A–Z и цифры 2–7, как показывает сайт, или ссылка otpauth://".into());
             return Ok(());
         };
-        let a = s.selected_account_mut()?;
+        let a = s.vault.account_mut(s.codes_for).context("аккаунт уже удалён")?;
         a.totp_secret = secret;
         a.updated = util::now();
-        s.save()?;
+        s.save_keeping_copy()?;
         u.set_dialog(0);
         view::status(&u, "Ключ сохранён. Сверь код с телефоном");
     });
     on!(ui, app, on_remove_totp, |s, u| {
-        let a = s.selected_account_mut()?;
-        a.totp_secret.clear();
-        a.updated = util::now();
-        s.save()?;
-        u.set_dialog(0);
-        view::status(&u, "Ключ удалён");
+        let a = s.vault.account(s.codes_for).context("аккаунт уже удалён")?;
+        let text = format!(
+            "Коды для «{}» больше не будут показываться. Если вход на сайте всё ещё спрашивает код, сначала проверь, что он есть в телефоне. Прошлая версия базы останется в папке «копии».",
+            a.service
+        );
+        ask(s, &u, Confirm::RemoveTotp(s.codes_for), "Удалить ключ для кодов?".into(), text);
     });
 
     // ---- главная ----
@@ -979,6 +1188,12 @@ fn run() -> Result<()> {
     on_chat!(ui, app, on_send, |s, u, text| {
         chat::send(s, &u, &text);
     });
+    on_chat!(ui, app, on_stop, |s, u| {
+        chat::stop(s);
+    });
+    on_chat!(ui, app, on_typed, |s, u, id, password| {
+        chat::typed(s, id as u64, &password);
+    });
     on_chat!(ui, app, on_new_chat, |s, u| {
         chat::new_chat(s);
     });
@@ -1038,7 +1253,10 @@ fn run() -> Result<()> {
     });
 
     on!(ui, app, on_close_dialog, |s, u| {
-        u.set_dialog(0);
+        // «Отмена» в вопросе об удалении возвращает в окно, из которого спросили, со всем набранным
+        let back = if u.get_dialog() == DIALOG_CONFIRM { s.confirm_from } else { 0 };
+        s.confirm = Confirm::Nothing;
+        u.set_dialog(back);
         u.set_dialog_error(SharedString::new());
     });
 

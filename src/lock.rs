@@ -8,7 +8,7 @@ use slint::{ComponentHandle, SharedString};
 
 use crate::crypto::{self, Envelope, Key, Slot, KIND_PASSWORD};
 use crate::storage::Contents;
-use crate::{demo, view, App, AppWindow, LockData};
+use crate::{chat, demo, view, App, AppWindow, LockData};
 
 pub const OPEN: i32 = 0;
 pub const CREATE: i32 = 1;
@@ -240,6 +240,8 @@ pub fn lock(app: &mut App, ui: &AppWindow) {
         return;
     }
     app.shown = false;
+    chat::hide_secrets(app);
+    chat::render(app, ui);
     ui.set_dialog(0);
     show(app, ui, LOCKED);
 }

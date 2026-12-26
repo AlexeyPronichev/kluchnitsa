@@ -2,11 +2,14 @@
 //! Модель отвечает в отдельном потоке на копии базы; результат возвращается в окно.
 
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::{json, Value};
-use slint::{ComponentHandle, SharedString};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::agent::{self, Event};
 use crate::changes::Change;
@@ -54,6 +57,9 @@ pub enum ModelState {
 }
 
 pub struct Chat {
+    /// Строки разговора в окне. Живут всё время: иначе при каждом обновлении слетали бы выделение
+    /// и недописанный пароль на карточке.
+    items: Rc<VecModel<ChatItem>>,
     pub entries: Vec<Entry>,
     pub history: Vec<Value>,
     /// Что пользователь сделал с карточками после последнего вопроса: модель узнает об этом со следующим.
@@ -65,7 +71,10 @@ pub struct Chat {
     /// Текст ответа, пока модель его пишет.
     pub live: String,
     live_tick: i32,
-    pub generation: u64,
+    /// Вопрос, на который модель сейчас отвечает.
+    asked: String,
+    /// Номер разговора. Меняется, когда ответ больше не нужен: по нему поток модели узнаёт, что пора остановиться.
+    generation: Arc<AtomicU64>,
     next_proposal: u64,
     pub model: ModelState,
     pub server: Option<llm::Server>,
@@ -75,6 +84,7 @@ pub struct Chat {
 impl Chat {
     pub fn new(app_dir: PathBuf) -> Chat {
         Chat {
+            items: Rc::default(),
             entries: Vec::new(),
             history: Vec::new(),
             notes: Vec::new(),
@@ -83,7 +93,8 @@ impl Chat {
             busy: false,
             live: String::new(),
             live_tick: 0,
-            generation: 0,
+            asked: String::new(),
+            generation: Arc::default(),
             next_proposal: 1,
             model: ModelState::Off,
             server: None,
@@ -96,6 +107,27 @@ fn code_for(secret: &str) -> String {
     totp::code_at(secret, totp::unix_now())
         .map(|c| format!("{} {}", &c[..3], &c[3..]))
         .unwrap_or_default()
+}
+
+/// Строка не изменилась. Списки внутри неё сравниваются по содержимому.
+fn same(a: &ChatItem, b: &ChatItem) -> bool {
+    let equal = |x: &ModelRc<SharedString>, y: &ModelRc<SharedString>| x.iter().eq(y.iter());
+    let bare = |x: &ChatItem| ChatItem { keys: ModelRc::default(), rows: ModelRc::default(), ..x.clone() };
+    equal(&a.keys, &b.keys) && equal(&a.rows, &b.rows) && bare(a) == bare(b)
+}
+
+/// Меняет в списке только то, что изменилось.
+fn update(list: &VecModel<ChatItem>, items: Vec<ChatItem>) {
+    while list.row_count() > items.len() {
+        list.remove(list.row_count() - 1);
+    }
+    for (i, item) in items.into_iter().enumerate() {
+        match list.row_data(i) {
+            None => list.push(item),
+            Some(old) if !same(&old, &item) => list.set_row_data(i, item),
+            Some(_) => {}
+        }
+    }
 }
 
 /// Перерисовывает вкладку ассистента.
@@ -169,13 +201,15 @@ pub fn render(app: &App, ui: &AppWindow) {
         })
         .collect();
     let data = ui.global::<ChatData>();
-    data.set_items(model(items));
+    update(&chat.items, items);
+    data.set_items(chat.items.clone().into());
     data.set_busy(chat.busy);
     data.set_live(chat.live.clone().into());
+    data.set_live_tick(chat.live_tick);
     let (state, status) = match &chat.model {
         ModelState::Off => (0, "Модель запустится при первом вопросе".to_string()),
         ModelState::Loading => (1, "Загружаю модель…".to_string()),
-        ModelState::Ready => (2, "Qwen готов · работает на этом компьютере".to_string()),
+        ModelState::Ready => (2, "Модель готова · работает на этом компьютере".to_string()),
         ModelState::Failed(e) => (3, e.clone()),
     };
     data.set_model_state(state);
@@ -217,7 +251,7 @@ pub fn ensure_server(app: &mut App) {
 
 /// Отправляет вопрос модели. Ответ придёт позже и сам появится в разговоре.
 pub fn send(app: &mut App, ui: &AppWindow, text: &str) {
-    let text = text.trim().to_string();
+    let text = util::plain_lines(text);
     if text.is_empty() || app.chat.busy {
         return;
     }
@@ -242,7 +276,9 @@ pub fn send(app: &mut App, ui: &AppWindow, text: &str) {
         return;
     };
     app.chat.busy = true;
-    let generation = app.chat.generation;
+    app.chat.asked = text.clone();
+    let current = app.chat.generation.clone();
+    let generation = current.load(Ordering::SeqCst);
     let history = app.chat.history.clone();
     app.chat.notes_sent = app.chat.notes.len();
     let notes = app.chat.notes.join("\n");
@@ -250,14 +286,18 @@ pub fn send(app: &mut App, ui: &AppWindow, text: &str) {
     std::thread::spawn(move || {
         let mut last = std::time::Instant::now();
         let mut on_text = move |t: &str| {
+            if current.load(Ordering::SeqCst) != generation {
+                return false;
+            }
             if !t.is_empty() && last.elapsed() < Duration::from_millis(80) {
-                return;
+                return true;
             }
             last = std::time::Instant::now();
             let text = t.to_string();
             let _ = slint::invoke_from_event_loop(move || {
                 crate::with_app(move |app, ui| show_live(app, ui, generation, text));
             });
+            true
         };
         let result = llm::wait_ready(port, Duration::from_secs(300))
             .and_then(|_| agent::run_turn(port, &history, &notes, &text, &snapshot, &mut on_text));
@@ -268,8 +308,8 @@ pub fn send(app: &mut App, ui: &AppWindow, text: &str) {
 }
 
 fn finish_turn(app: &mut App, ui: &AppWindow, generation: u64, result: Result<agent::Turn>) {
-    if app.chat.generation != generation {
-        return; // пока модель думала, начали новый разговор
+    if app.chat.generation.load(Ordering::SeqCst) != generation {
+        return; // пока модель думала, ответ остановили или начали новый разговор
     }
     app.chat.busy = false;
     app.chat.live.clear();
@@ -310,12 +350,7 @@ fn finish_turn(app: &mut App, ui: &AppWindow, generation: u64, result: Result<ag
                     }
                 }
             }
-            for segment in agent::split_segments(&turn.answer) {
-                match segment {
-                    agent::Segment::Text(t) => app.chat.entries.push(Entry::Assistant(t)),
-                    agent::Segment::Code { lang, code } => app.chat.entries.push(Entry::Code { lang, code }),
-                }
-            }
+            push_answer(&mut app.chat, &turn.answer);
             app.chat.entries.extend(cards);
         }
         Err(e) => app.chat.entries.push(Entry::Error(format!("Модель не ответила: {e:#}"))),
@@ -323,9 +358,50 @@ fn finish_turn(app: &mut App, ui: &AppWindow, generation: u64, result: Result<ag
     render(app, ui);
 }
 
+/// Кнопка «Стоп»: написанное остаётся в разговоре, модель замолкает.
+pub fn stop(app: &mut App) {
+    let chat = &mut app.chat;
+    if !chat.busy {
+        return;
+    }
+    chat.generation.fetch_add(1, Ordering::SeqCst);
+    chat.busy = false;
+    let written = agent::clean(&std::mem::take(&mut chat.live));
+    push_answer(chat, &written);
+    chat.entries.push(Entry::Note("Ответ остановлен".into()));
+    let answer = if written.is_empty() { "(ответ остановлен)".to_string() } else { format!("{written}\n(ответ остановлен)") };
+    chat.history.push(json!({"role": "user", "content": std::mem::take(&mut chat.asked)}));
+    chat.history.push(json!({"role": "assistant", "content": answer}));
+}
+
+fn push_answer(chat: &mut Chat, answer: &str) {
+    for segment in agent::split_segments(answer) {
+        match segment {
+            agent::Segment::Text(t) => chat.entries.push(Entry::Assistant(t)),
+            agent::Segment::Code { lang, code } => chat.entries.push(Entry::Code { lang, code }),
+        }
+    }
+}
+
+/// Блокировка: открытые в разговоре пароли и ключи снова скрыты.
+pub fn hide_secrets(app: &mut App) {
+    for e in &mut app.chat.entries {
+        if let Entry::Account { revealed, .. } = e {
+            *revealed = false;
+        }
+    }
+}
+
+/// Пароль на карточке печатают: запоминаем, чтобы он не пропал при переходе на другую вкладку.
+pub fn typed(app: &mut App, proposal: u64, password: &str) {
+    if let Some(p) = app.chat.proposals.iter_mut().find(|p| p.id == proposal) {
+        p.password = password.to_string();
+    }
+}
+
 pub fn new_chat(app: &mut App) {
     let chat = &mut app.chat;
-    chat.generation += 1;
+    chat.generation.fetch_add(1, Ordering::SeqCst);
     chat.entries.clear();
     chat.history.clear();
     chat.notes.clear();
@@ -336,7 +412,7 @@ pub fn new_chat(app: &mut App) {
 
 /// Текст ответа, пока модель его пишет: обновляем только его, без пересборки всего разговора.
 fn show_live(app: &mut App, ui: &AppWindow, generation: u64, text: String) {
-    if app.chat.generation != generation || !app.chat.busy {
+    if app.chat.generation.load(Ordering::SeqCst) != generation || !app.chat.busy {
         return;
     }
     app.chat.live = text;
@@ -401,7 +477,12 @@ pub fn apply(app: &mut App, proposal: u64, password: &str) -> Result<()> {
     let before = app.vault.clone();
     match change.apply(&mut app.vault, password, &util::now()) {
         Ok(summary) => {
-            if let Err(e) = app.store.save(&mut app.vault) {
+            let saved = if change.replaces_data() {
+                app.store.save_keeping_copy(&mut app.vault)
+            } else {
+                app.store.save(&mut app.vault)
+            };
+            if let Err(e) = saved {
                 app.vault = before;
                 app.chat.proposals[idx].error = format!("Не удалось сохранить базу: {e:#}");
                 return Ok(());
@@ -416,6 +497,8 @@ pub fn apply(app: &mut App, proposal: u64, password: &str) -> Result<()> {
         Err(e) => {
             app.vault = before;
             app.chat.proposals[idx].error = format!("{e:#}");
+            // карточка стала выше: показать её низ
+            app.chat.live_tick += 1;
         }
     }
     Ok(())

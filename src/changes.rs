@@ -42,15 +42,77 @@ impl Place {
     }
 }
 
+/// Поле записи, которое можно поменять отдельно от пароля.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Field {
+    Service,
+    Url,
+    Login,
+    Phone,
+    Email,
+    Note,
+}
+
+impl Field {
+    /// Имена полей для инструмента модели.
+    pub const ALL: [(&'static str, Field); 6] = [
+        ("service", Field::Service),
+        ("url", Field::Url),
+        ("login", Field::Login),
+        ("phone", Field::Phone),
+        ("email", Field::Email),
+        ("note", Field::Note),
+    ];
+
+    fn title(self, a: &Account) -> &'static str {
+        match self {
+            Field::Service => "Название",
+            Field::Url => "Адрес",
+            Field::Login if a.is_key() => "Описание",
+            Field::Login => "Логин",
+            Field::Phone => "Телефон",
+            Field::Email => "Почта",
+            Field::Note => "Заметка",
+        }
+    }
+
+    pub fn get(self, a: &Account) -> &str {
+        match self {
+            Field::Service => &a.service,
+            Field::Url => &a.url,
+            Field::Login => &a.login,
+            Field::Phone => &a.phone,
+            Field::Email => &a.email,
+            Field::Note => &a.note,
+        }
+    }
+
+    fn set(self, a: &mut Account, value: &str) {
+        let place = match self {
+            Field::Service => &mut a.service,
+            Field::Url => &mut a.url,
+            Field::Login => &mut a.login,
+            Field::Phone => &mut a.phone,
+            Field::Email => &mut a.email,
+            Field::Note => &mut a.note,
+        };
+        *place = value.to_string();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Change {
     /// Перенести аккаунты на текущую (последнюю) версию общего пароля.
     MoveToLatest { accounts: Vec<u64> },
     /// Новая версия общего пароля профиля в категории; перечисленные аккаунты переходят на неё.
     NewSharedVersion { person: u64, category: u64, accounts: Vec<u64>, password: String },
+    /// Опечатка в уже записанном общем пароле: номер версии и аккаунты на ней остаются прежними.
+    FixSharedVersion { person: u64, category: u64, version: u32, password: String },
+    /// Новые значения полей записи, кроме пароля.
+    EditAccount { account: u64, fields: Vec<(Field, String)> },
     /// Свой пароль аккаунта.
     SetOwnPassword { account: u64, password: String },
-    AddAccount { person: u64, category: Place, service: String, url: String, login: String, password: String, note: String },
+    AddAccount { person: u64, category: Place, service: String, url: String, login: String, password: String, phone: String, email: String, note: String },
     /// Запись с ключами: без пароля, `login` — описание лицензии.
     AddKeys { person: u64, category: Place, service: String, login: String, keys: Vec<String>, note: String },
     DeleteAccount { account: u64 },
@@ -109,6 +171,38 @@ impl Change {
                     password: password.clone(),
                 }
             }
+            Change::FixSharedVersion { person, category, version, password } => {
+                let cat = v.category(*category).map(|c| c.name.clone()).unwrap_or_default();
+                let who = v.person(*person).map(|p| p.name.clone()).unwrap_or_default();
+                let n = v.accounts_on_version(*person, *category, *version);
+                let current = v.shared_version_password(*person, *category, *version).unwrap_or_default();
+                Card {
+                    title: format!("Исправить опечатку в общем пароле «{cat}» ({who}): версия v{version}"),
+                    rows: vec![
+                        "Новая версия не появится, исправится сама запись".into(),
+                        format!("Аккаунтов на этой версии: {n}. Исправленный пароль сразу появится у всех"),
+                    ],
+                    password_label: Some("Правильный пароль. Проверь, что он написан точно".into()),
+                    password: if password.is_empty() { current.to_string() } else { password.clone() },
+                }
+            }
+            Change::EditAccount { account, fields } => {
+                let Some(a) = v.account(*account) else {
+                    return Card { title: "Изменить запись".into(), rows: Vec::new(), password_label: None, password: String::new() };
+                };
+                let shown = |x: &str| if x.is_empty() { "пусто".to_string() } else { x.to_string() };
+                let rows = fields
+                    .iter()
+                    .flat_map(|(field, value)| {
+                        let (title, old) = (field.title(a), field.get(a));
+                        match field {
+                            Field::Note if !old.is_empty() => vec![format!("{title}: {}", shown(value)), format!("Сейчас: {old}")],
+                            _ => vec![format!("{title}: {} → {}", shown(old), shown(value))],
+                        }
+                    })
+                    .collect();
+                Card { title: format!("Изменить «{}»", name(v, a)), rows, password_label: None, password: String::new() }
+            }
             Change::SetOwnPassword { account, password } => {
                 let title = v.account(*account).map(|a| name(v, a)).unwrap_or_default();
                 Card {
@@ -118,7 +212,7 @@ impl Change {
                     password: password.clone(),
                 }
             }
-            Change::AddAccount { person, category, service, url, login, password, note } => {
+            Change::AddAccount { person, category, service, url, login, password, phone, email, note } => {
                 let who = v.person(*person).map(|p| p.name.clone()).unwrap_or_default();
                 let cat = category.title(v);
                 let category = category.id(v).unwrap_or(0);
@@ -129,6 +223,12 @@ impl Change {
                 }
                 if !login.is_empty() {
                     rows.push(format!("Логин: {login}"));
+                }
+                if !phone.is_empty() {
+                    rows.push(format!("Телефон: {phone}"));
+                }
+                if !email.is_empty() {
+                    rows.push(format!("Почта: {email}"));
                 }
                 if !note.is_empty() {
                     rows.push(format!("Заметка: {note}"));
@@ -170,6 +270,11 @@ impl Change {
         }
     }
 
+    /// Прежние данные пропадают из базы: перед сохранением нужна её копия.
+    pub fn replaces_data(&self) -> bool {
+        !matches!(self, Change::MoveToLatest { .. } | Change::NewSharedVersion { .. } | Change::AddAccount { .. } | Change::AddKeys { .. })
+    }
+
     /// Применяет изменение. `password` — то, что стоит в поле карточки (пользователь мог поправить).
     pub fn apply(&self, v: &mut Vault, password: &str, now: &str) -> Result<String> {
         let password = password.trim();
@@ -202,6 +307,24 @@ impl Change {
                 }
                 Ok(format!("Создана версия v{n}, перенесено аккаунтов: {}", accounts.len()))
             }
+            Change::FixSharedVersion { person, category, version, .. } => {
+                if password.is_empty() {
+                    bail!("впиши правильный пароль");
+                }
+                if v.shared_version_password(*person, *category, *version) == Some(password) {
+                    bail!("пароль не изменился: исправь его в поле");
+                }
+                let n = v.fix_shared_version(*person, *category, *version, password).context("этой версии уже нет")?;
+                Ok(format!("Пароль версии v{version} исправлен, аккаунтов на ней: {n}"))
+            }
+            Change::EditAccount { account, fields } => {
+                let a = v.account_mut(*account).context("аккаунт уже удалён")?;
+                for (field, value) in fields {
+                    field.set(a, value);
+                }
+                a.updated = now.to_string();
+                Ok(format!("«{}» изменён", a.service))
+            }
             Change::SetOwnPassword { account, .. } => {
                 if password.is_empty() {
                     bail!("впиши новый пароль");
@@ -215,7 +338,7 @@ impl Change {
                 a.updated = now.to_string();
                 Ok(format!("Пароль «{}» сохранён", a.service))
             }
-            Change::AddAccount { person, category, service, url, login, note, .. } => {
+            Change::AddAccount { person, category, service, url, login, phone, email, note, .. } => {
                 if v.person(*person).is_none() {
                     bail!("такого профиля уже нет");
                 }
@@ -243,6 +366,8 @@ impl Change {
                     login: login.clone(),
                     password: if shared { String::new() } else { password.to_string() },
                     shared_version: version,
+                    phone: phone.clone(),
+                    email: email.clone(),
                     note: note.clone(),
                     created: now.to_string(),
                     updated: now.to_string(),
@@ -313,6 +438,29 @@ mod tests {
     }
 
     #[test]
+    fn typo_keeps_version_and_fields_change_alone() {
+        let mut v = demo::vault();
+        let ozon = v.account(id(&v, "Ozon")).unwrap().clone();
+        let version = v.account_version(&ozon).unwrap();
+        let latest = v.latest_version(ozon.person_id, ozon.category_id);
+        let c = Change::FixSharedVersion { person: ozon.person_id, category: ozon.category_id, version, password: String::new() };
+        let card = c.card(&v);
+        assert_eq!(Some(card.password.as_str()), v.effective_password(&ozon).as_deref());
+        assert!(c.apply(&mut v, &card.password, "now").is_err(), "тот же пароль — не исправление");
+        c.apply(&mut v, "Copper-Fox-19", "now").unwrap();
+        assert_eq!(v.effective_password(v.account(ozon.id).unwrap()).as_deref(), Some("Copper-Fox-19"));
+        assert_eq!(v.latest_version(ozon.person_id, ozon.category_id), latest);
+
+        let c = Change::EditAccount { account: ozon.id, fields: vec![(Field::Phone, "+7 900 000-13-13".into()), (Field::Note, String::new())] };
+        assert!(c.card(&v).rows.iter().any(|r| r.contains("Телефон") && r.ends_with("+7 900 000-13-13")));
+        c.apply(&mut v, "", "now").unwrap();
+        let a = v.account(ozon.id).unwrap();
+        assert_eq!((a.phone.as_str(), a.note.as_str(), a.login.as_str()), ("+7 900 000-13-13", "", ozon.login.as_str()));
+        assert_eq!(a.shared_version, ozon.shared_version);
+        assert!(c.replaces_data());
+    }
+
+    #[test]
     fn own_password_only_for_individual() {
         let mut v = demo::vault();
         let ozon = id(&v, "Ozon");
@@ -334,12 +482,15 @@ mod tests {
             url: String::new(),
             login: "ivan@example.ru".into(),
             password: String::new(),
+            phone: "+7 900 000-12-12".into(),
+            email: "ivan@example.ru".into(),
             note: String::new(),
         };
         assert!(c.card(&v).password_label.is_none());
         c.apply(&mut v, "", "now").unwrap();
         let a = v.accounts.iter().find(|a| a.service == "hh.ru").unwrap();
         assert_eq!(v.effective_password(a).as_deref(), Some("Paper-Kite-05"));
+        assert_eq!((a.phone.as_str(), a.email.as_str()), ("+7 900 000-12-12", "ivan@example.ru"));
     }
 
     #[test]
@@ -380,6 +531,8 @@ mod tests {
             url: String::new(),
             login: "+7 900 000-12-12".into(),
             password: String::new(),
+            phone: String::new(),
+            email: String::new(),
             note: String::new(),
         };
         assert!(c.card(&v).password_label.unwrap().contains("оставь поле пустым"));

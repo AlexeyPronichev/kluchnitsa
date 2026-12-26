@@ -2,7 +2,7 @@
 // изменения модель только предлагает — применяет их пользователь.
 
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Icons, Icon, Btn, Chip, Input } from "theme.slint";
+import { Theme, Screen, Icons, Icon, Btn, SecretButtons, Pill, Input, Memo, SelText } from "theme.slint";
 
 // kind: 0 — вопрос, 1 — ответ, 2 — серая строчка, 3 — ошибка, 4 — карточка аккаунта, 5 — предложение, 6 — блок кода
 // state предложения: 0 — ждёт, 1 — применено, 2 — отменено
@@ -41,6 +41,9 @@ export global ChatData {
     in property <int> totp-secs: 30;
     in-out property <string> input;
     callback send(string);
+    callback stop();
+    // пароль на карточке печатают
+    callback typed(int, string);
     callback new-chat();
     callback toggle-secret(int);
     callback copy-secret(int);
@@ -62,10 +65,8 @@ component Bubble inherits Rectangle {
         padding-right: 16px;
         padding-top: 10px;
         padding-bottom: 10px;
-        Text {
+        SelText {
             text: root.text;
-            color: Theme.ink;
-            wrap: word-wrap;
         }
     }
 }
@@ -82,9 +83,8 @@ component AccountCard inherits Rectangle {
         padding-right: 18px;
         spacing: 8px;
         HorizontalLayout {
-            Text {
+            SelText {
                 text: root.item.title;
-                color: Theme.ink;
                 font-weight: 600;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
@@ -106,11 +106,9 @@ component AccountCard inherits Rectangle {
                 color: Theme.sec;
                 font-size: 14px;
             }
-            Text {
+            SelText {
                 text: root.item.sub == "" ? "—" : root.item.sub;
-                color: Theme.ink;
                 font-size: 14px;
-                wrap: word-wrap;
                 horizontal-stretch: 1;
             }
         }
@@ -146,15 +144,12 @@ component AccountCard inherits Rectangle {
                 }
             }
         }
-        if root.item.is-key: HorizontalLayout {
-            alignment: start;
-            Btn {
-                text: root.item.revealed ? "Скрыть" : "Показать";
-                icon: root.item.revealed ? Icons.eye-off : Icons.eye;
-                h: 40px;
-                clicked => {
-                    ChatData.toggle-secret(root.item.index);
-                }
+        if root.item.is-key: SecretButtons {
+            shown: root.item.revealed;
+            can-copy: false;
+            h: 40px;
+            toggle => {
+                ChatData.toggle-secret(root.item.index);
             }
         }
         if !root.item.is-key: HorizontalLayout {
@@ -173,32 +168,31 @@ component AccountCard inherits Rectangle {
                 color: Theme.ink;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
-                wrap: word-wrap;
+                wrap: char-wrap;
             }
-            VerticalLayout {
+            if !Screen.narrow: VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 0;
-                Btn {
-                    text: root.item.revealed ? "Скрыть" : "Показать";
-                    icon: root.item.revealed ? Icons.eye-off : Icons.eye;
+                SecretButtons {
+                    shown: root.item.revealed;
                     h: 40px;
-                    clicked => {
+                    toggle => {
                         ChatData.toggle-secret(root.item.index);
                     }
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 0;
-                Btn {
-                    text: "Копировать";
-                    icon: Icons.copy;
-                    primary: true;
-                    h: 40px;
-                    clicked => {
+                    copy => {
                         ChatData.copy-secret(root.item.account-id);
                     }
                 }
+            }
+        }
+        if !root.item.is-key && Screen.narrow: SecretButtons {
+            shown: root.item.revealed;
+            h: 40px;
+            toggle => {
+                ChatData.toggle-secret(root.item.index);
+            }
+            copy => {
+                ChatData.copy-secret(root.item.account-id);
             }
         }
         if root.item.has-totp: HorizontalLayout {
@@ -245,17 +239,13 @@ component ProposalCard inherits Rectangle {
         padding-left: 18px;
         padding-right: 18px;
         spacing: 8px;
-        Text {
+        SelText {
             text: root.item.title;
-            color: Theme.ink;
             font-weight: 600;
-            wrap: word-wrap;
         }
-        for r in root.item.rows: Text {
+        for r in root.item.rows: SelText {
             text: r;
-            color: Theme.ink;
             font-size: 14px;
-            wrap: word-wrap;
         }
         if root.item.password-label != "" && root.item.state == 0: VerticalLayout {
             spacing: 6px;
@@ -268,6 +258,12 @@ component ProposalCard inherits Rectangle {
             pw := Input {
                 text: root.item.password;
                 font-size: 16px;
+                edited(t) => {
+                    ChatData.typed(root.item.proposal-id, t);
+                }
+                accepted => {
+                    ChatData.apply(root.item.proposal-id, self.text);
+                }
             }
             HorizontalLayout {
                 spacing: 10px;
@@ -353,31 +349,62 @@ export component AssistantView inherits Rectangle {
     animate appear { duration: 200ms; easing: ease-out; }
     init => {
         self.appear = 1;
+        ask.focus-field();
+        // разговор открывается там, где закончился
+        root.scroll-ticks = 6;
     }
     opacity: root.appear;
     property <int> count: ChatData.items.length + (ChatData.busy ? 1 : 0);
     property <int> tick: ChatData.live-tick;
     property <int> scroll-ticks;
+    // Разговор прокручивается сам, пока его не отлистали вверх; вернулся к концу — снова следует за ответом.
+    property <bool> follow: true;
+    property <length> put-y;
+    property <length> put-height;
+    function check-follow() {
+        if (sv.content-height <= sv.visible-height) {
+            root.follow = true;
+        } else if (sv.content-height >= root.put-height && sv.content-y > root.put-y + 2px) {
+            root.follow = false;
+        } else if (sv.content-y < root.put-y - 2px && sv.content-y <= sv.visible-height - sv.content-height + 60px) {
+            root.follow = true;
+        }
+        root.put-y = sv.content-y;
+        root.put-height = sv.content-height;
+    }
     changed tick => {
-        root.scroll-ticks = 3;
+        root.check-follow();
+        root.scroll-ticks = root.follow ? 3 : 0;
     }
     changed count => {
-        root.scroll-ticks = 6;
+        root.check-follow();
+        if (ChatData.busy) {
+            // отправили вопрос
+            root.follow = true;
+        }
+        root.scroll-ticks = root.follow ? 6 : 0;
     }
     // Прокручиваем к концу несколько тактов подряд: высота новых сообщений досчитывается не сразу.
     Timer {
         interval: 40ms;
         running: root.scroll-ticks > 0;
         triggered => {
+            root.check-follow();
+            if (!root.follow) {
+                root.scroll-ticks = 0;
+                return;
+            }
             sv.content-y = min(0px, sv.visible-height - sv.content-height);
+            root.put-y = sv.content-y;
+            root.put-height = sv.content-height;
             root.scroll-ticks -= 1;
         }
     }
 
     VerticalLayout {
         HorizontalLayout {
-            padding-left: 28px;
-            padding-right: 28px;
+            padding-left: Screen.pad;
+            padding-right: Screen.pad;
             padding-top: 14px;
             padding-bottom: 6px;
             spacing: 12px;
@@ -416,9 +443,7 @@ export component AssistantView inherits Rectangle {
             HorizontalLayout {
                 alignment: center;
                 VerticalLayout {
-                    max-width: 860px;
-                    preferred-width: 860px;
-                    min-width: 0px;
+                    width: min(860px, Screen.width - 2 * Screen.pad);
                     padding-top: 12px;
                     padding-bottom: 20px;
                     spacing: 12px;
@@ -448,13 +473,11 @@ export component AssistantView inherits Rectangle {
                             alignment: end;
                             Bubble {
                                 text: it.text;
-                                max-width: 640px;
+                                max-width: min(640px, Screen.width - 2 * Screen.pad);
                             }
                         }
-                        if it.kind == 1: Text {
+                        if it.kind == 1: SelText {
                             text: it.text;
-                            color: Theme.ink;
-                            wrap: word-wrap;
                         }
                         if it.kind == 2: HorizontalLayout {
                             spacing: 6px;
@@ -475,10 +498,9 @@ export component AssistantView inherits Rectangle {
                                 horizontal-stretch: 1;
                             }
                         }
-                        if it.kind == 3: Text {
+                        if it.kind == 3: SelText {
                             text: it.text;
                             color: Theme.danger;
-                            wrap: word-wrap;
                         }
                         if it.kind == 4: AccountCard {
                             item: it;
@@ -515,12 +537,10 @@ export component AssistantView inherits Rectangle {
                                         }
                                     }
                                 }
-                                Text {
+                                SelText {
                                     text: it.text;
                                     font-family: Theme.mono;
                                     font-size: 14px;
-                                    color: Theme.ink;
-                                    wrap: word-wrap;
                                 }
                             }
                         }
@@ -538,65 +558,53 @@ export component AssistantView inherits Rectangle {
             }
         }
         HorizontalLayout {
+            // всё лишнее место — разговору
+            vertical-stretch: 0;
             alignment: center;
             VerticalLayout {
-                max-width: 860px;
-                    preferred-width: 860px;
-                    min-width: 0px;
-                padding-bottom: 24px;
+                width: min(860px, Screen.width - 2 * Screen.pad);
+                padding-bottom: Screen.narrow ? 14px : 24px;
                 padding-top: 8px;
                 spacing: 10px;
-                // подсказки растягиваются ровно на ширину поля ввода с кнопкой
-                if ChatData.items.length == 0: HorizontalLayout {
+                if ChatData.items.length == 0: FlexboxLayout {
                     spacing: 8px;
-                    for s in ["Пароль от рабочей почты", "Что на старых паролях?", "Что давно не менялось?", "Обновил пароль на Ozon и VK"]: Rectangle {
-                        height: 36px;
-                        horizontal-stretch: 1;
-                        border-radius: 18px;
-                        border-width: 1px;
-                        border-color: Theme.line3;
-                        background: sta.has-hover ? Theme.hover : transparent;
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            Text {
-                                text: s;
-                                color: Theme.ink2;
-                                font-size: 14px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                        }
-                        sta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                ChatData.send(s);
-                            }
+                    for s in ["Пароль от рабочей почты", "Что на старых паролях?", "Что давно не менялось?", "Обновил пароль на Ozon и VK"]: Pill {
+                        text: s;
+                        clicked => {
+                            ChatData.send(s);
                         }
                     }
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    Input {
+                    ask := Memo {
                         text <=> ChatData.input;
                         placeholder: "Спроси или напиши, что поменялось";
                         font-size: 16px;
+                        min-text: 22px;
+                        max-text: min(220px, Screen.height * 0.35);
+                        enter-accepts: true;
                         horizontal-stretch: 1;
                         accepted => {
                             ChatData.send(ChatData.input);
                         }
                     }
                     VerticalLayout {
-                        alignment: center;
+                        alignment: end;
                         horizontal-stretch: 0;
                         Btn {
-                            text: "Отправить";
-                            icon: Icons.send;
+                            label: ChatData.busy ? "Стоп" : "Отправить";
+                            text: Screen.width < 560px ? "" : self.label;
+                            icon: ChatData.busy ? Icons.stop : Icons.send;
                             primary: true;
-                            h: 40px;
+                            h: 42px;
                             clicked => {
-                                ChatData.send(ChatData.input);
+                                if (ChatData.busy) {
+                                    ChatData.stop();
+                                } else {
+                                    ChatData.send(ChatData.input);
+                                }
+                                ask.focus-field();
                             }
                         }
                     }
@@ -613,7 +621,7 @@ export component AssistantView inherits Rectangle {
                         }
                     }
                     Text {
-                        text: "Пароли показывает приложение, а не модель. Без кнопки «Применить» в базу ничего не пишется. Разговор не сохраняется.";
+                        text: "Пароли показывает приложение, а не модель. Без кнопки «Применить» в базу ничего не пишется. Разговор не сохраняется. Новая строка — Shift+Enter.";
                         color: Theme.sec;
                         font-size: 13px;
                         wrap: word-wrap;

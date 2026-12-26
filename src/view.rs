@@ -6,7 +6,7 @@ use std::time::Duration;
 use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::model::{Account, CategoryKind};
-use crate::{totp, util, App, AccountGroup, AccountRow, AppWindow, CodeItem, CodeRow, Detail, NavItem, SharedCard};
+use crate::{totp, util, App, AccountGroup, AccountRow, AppWindow, CodeItem, Detail, NavItem, SharedCard};
 
 /// Палитра: тёмная тема (цвет текста, цвет фона плашки) и светлая. Порядок как в ui\theme.slint.
 const PAL_DARK: [(u32, u32); 12] = [
@@ -90,10 +90,9 @@ pub(crate) fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
 }
 
-/// Поиск: все слова запроса должны найтись в сервисе, адресе, логине, привязке или заметке.
+/// Поиск: все слова запроса должны найтись в сервисе, адресе, логине, телефоне, почте или заметке.
 pub fn matches(a: &Account, query: &str) -> bool {
-    let hay = format!("{} {} {} {} {} {}", a.kind_words(), a.service, a.url, a.login, a.bind, a.note);
-    crate::search::matches(&hay, query)
+    crate::search::matches(&a.search_text(), query)
 }
 
 /// Плашка справа от записи: версия общего пароля, «старый», «свой» или число ключей.
@@ -142,6 +141,8 @@ pub fn refresh(app: &mut App, ui: &AppWindow) {
         })
         .collect();
     ui.set_people(model(people));
+    let place = |id: u64| v.category(id).map(|c| c.name.as_str()).unwrap_or("Все");
+    ui.set_place_line(format!("{} · {}", v.person(person).map(|p| p.name.as_str()).unwrap_or(""), place(app.category)).into());
 
     let mine: Vec<&Account> = v.accounts.iter().filter(|a| a.person_id == person).collect();
     let mut cats = vec![NavItem {
@@ -331,23 +332,7 @@ fn detail(app: &App) -> Detail {
 
     let total = a.backup_codes.len();
     let left = a.backup_codes.iter().filter(|c| !c.used).count();
-    let mut code_rows = Vec::new();
-    for (row_index, chunk) in a.backup_codes.chunks(4).enumerate() {
-        let mut items: Vec<CodeItem> = chunk
-            .iter()
-            .enumerate()
-            .map(|(i, c)| CodeItem {
-                index: (row_index * 4 + i) as i32,
-                text: c.code.clone().into(),
-                used: c.used,
-                filler: false,
-            })
-            .collect();
-        while items.len() < 4 {
-            items.push(CodeItem { index: -1, text: SharedString::new(), used: false, filler: true });
-        }
-        code_rows.push(CodeRow { items: model(items) });
-    }
+    let codes = a.backup_codes.iter().enumerate().map(|(i, c)| CodeItem { index: i as i32, text: c.code.clone().into(), used: c.used }).collect();
 
     Detail {
         present: true,
@@ -365,13 +350,15 @@ fn detail(app: &App) -> Detail {
         is_key: a.is_key(),
         keys: model(a.keys.iter().map(|k| if app.shown { k.into() } else { HIDDEN.into() }).collect()),
         share_line: share_line.into(),
+        phone: a.phone.clone().into(),
+        email: a.email.clone().into(),
         bind: a.bind.clone().into(),
         note: a.note.clone().into(),
         is_old,
         latest_ver: latest.map(|l| format!("v{l}")).unwrap_or_default().into(),
         has_totp: !a.totp_secret.is_empty(),
         has_backup: total > 0,
-        code_rows: model(code_rows),
+        codes: model(codes),
         codes_line: format!("осталось {left} из {total}{}", if left <= 2 { ", пора получить новые" } else { "" }).into(),
         codes_low: total > 0 && left <= 2,
     }

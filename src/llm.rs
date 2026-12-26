@@ -33,12 +33,27 @@ pub fn find_files(app_dir: &Path) -> Result<AiFiles> {
         let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
         name.ends_with(".gguf") && !name.starts_with("mmproj")
     });
-    models.sort();
-    let model = models
-        .into_iter()
-        .next()
+    let model = choose_model(models)
         .with_context(|| format!("в {} нет файла модели .gguf. {FETCH_HINT}", model_dir.display()))?;
     Ok(AiFiles { server, model })
+}
+
+/// Модель, на которой проверен ассистент. Если в папке осталась и прежняя, берём эту.
+const MODEL: &str = "gemma-4-12b";
+
+/// Какой файл открыть: первую часть полного набора или модель одним файлом. Недокачанный набор — в последнюю очередь.
+fn choose_model(mut models: Vec<PathBuf>) -> Option<PathBuf> {
+    let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    models.sort();
+    let names: Vec<String> = models.iter().map(name).collect();
+    let complete = |n: &str| match n.split_once("-00001-of-") {
+        Some((base, tail)) => {
+            let count: usize = tail.trim_end_matches(".gguf").parse().unwrap_or(0);
+            (1..=count).all(|i| names.contains(&format!("{base}-{i:05}-of-{tail}")))
+        }
+        None => !n.contains("-of-"),
+    };
+    models.iter().min_by_key(|p| (!complete(&name(p)), !name(p).starts_with(MODEL))).cloned()
 }
 
 pub struct Server {
@@ -124,9 +139,10 @@ fn loop_start(text: &str) -> Option<usize> {
     None
 }
 
-/// Запрос к модели; ответ приходит по частям: `on_text` получает весь текст, написанный к этому моменту.
+/// Запрос к модели; ответ приходит по частям: `on_text` получает весь текст, написанный к этому моменту,
+/// и может остановить модель, вернув `false`.
 /// Вызовы инструментов собираются из кусочков. Возвращает ответ в том же виде, что и `chat`.
-pub fn chat_stream(port: u16, body: &Value, mut on_text: impl FnMut(&str)) -> Result<Value> {
+pub fn chat_stream(port: u16, body: &Value, mut on_text: impl FnMut(&str) -> bool) -> Result<Value> {
     use std::io::{BufRead, BufReader};
 
     let mut body = body.clone();
@@ -216,7 +232,10 @@ pub fn chat_stream(port: u16, body: &Value, mut on_text: impl FnMut(&str)) -> Re
                         done = true;
                         break;
                     }
-                    on_text(&content);
+                    // соединение закроется, и сервер перестанет писать ответ
+                    if !on_text(&content) {
+                        bail!("ответ остановлен");
+                    }
                 }
             }
             if let Some(list) = delta["tool_calls"].as_array() {
@@ -348,6 +367,21 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_model_is_preferred_when_complete() {
+        let pick = |names: &[&str]| choose_model(names.iter().map(PathBuf::from).collect()).map(|p| p.display().to_string());
+        let gemma: Vec<String> = (1..=4).map(|i| format!("gemma-4-12b-it-qat-q4_0-{i:05}-of-00004.gguf")).collect();
+        let mut all: Vec<&str> = gemma.iter().map(String::as_str).collect();
+        all.push("Qwen3.5-9B-Q6_K.gguf");
+        assert_eq!(pick(&all).as_deref(), Some(gemma[0].as_str()));
+        // одна часть ещё не скачана: работает прежняя модель
+        all.remove(2);
+        assert_eq!(pick(&all).as_deref(), Some("Qwen3.5-9B-Q6_K.gguf"));
+        assert_eq!(pick(&["Qwen3.5-9B-Q6_K.gguf", "gemma-4-12b-it-qat-q4_0.gguf"]).as_deref(), Some("gemma-4-12b-it-qat-q4_0.gguf"));
+        assert_eq!(pick(&["другая.gguf"]).as_deref(), Some("другая.gguf"));
+        assert_eq!(pick(&[]), None);
+    }
 
     #[test]
     fn endless_repeats_are_cut() {

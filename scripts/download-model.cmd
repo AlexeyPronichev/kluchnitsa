@@ -1,6 +1,6 @@
 <# : batch part. For PowerShell everything up to the closing mark is a comment.
 @echo off
-rem Downloads the llama.cpp engine and the Qwen model (about 7 GB) next to this file
+rem Downloads the llama.cpp engine and the Gemma model (about 7 GB) next to this file
 rem or into the folder given as the first argument. The PowerShell code below is
 rem read by PowerShell from this same file, so nothing else is needed.
 chcp 65001 >nul
@@ -17,7 +17,7 @@ exit /b %KL_CODE%
 #>
 
 # Скачивает в папку программы то, что нужно ассистенту, и проверяет контрольные суммы SHA-256:
-#  — модель Qwen3.5-9B Q6_K: 4 части со страницы релиза Ключницы на GitHub, в папку model (около 7 ГБ);
+#  — модель Gemma 4 12B (QAT, Q4_0): 4 части со страницы релиза Ключницы на GitHub, в папку model (около 7 ГБ);
 #  — движок llama.cpp (сборка Vulkan), если папки llama нет (в архиве релиза он уже есть).
 # Повторный запуск докачивает оборванное и не качает заново то, что уже есть.
 # Работает в Windows PowerShell 5.1: без Get-FileHash и Expand-Archive, только .NET.
@@ -32,16 +32,16 @@ $llamaZipSha = '71436f810fce3195ce5f90603184cc14da31f5401c60d1624ef8c723ff74a0cd
 
 # GitHub не принимает в релиз файлы больше 2 ГБ, поэтому модель разрезана утилитой llama-gguf-split.
 # Склеивать части не нужно: llama-server сам находит остальные по первой.
-$partsUrl = 'https://github.com/AlexeyPronichev/kluchnitsa/releases/download/v1.0.0'
+$partsUrl = 'https://github.com/AlexeyPronichev/kluchnitsa/releases/download/v1.2.0'
 $parts = [ordered]@{
-    'Qwen3.5-9B-Q6_K-00001-of-00004.gguf' = '50f8c4ad8b7fe3e95172cf8295d543d55b2bf0bef119f0404fefa7f370e8c276'
-    'Qwen3.5-9B-Q6_K-00002-of-00004.gguf' = 'dacab5a81ac73f15c048ccdbfdba16351e82b4a966c31b8012cc5fa501c42740'
-    'Qwen3.5-9B-Q6_K-00003-of-00004.gguf' = '96faed6c49e577e67cdf8ce9fe6ddc7b4f12040371a8626cac1087ce29444e47'
-    'Qwen3.5-9B-Q6_K-00004-of-00004.gguf' = '63cb426e0c8e83ecb65dfdfc8369d6c42255cdffd7c5b008f488b93db1a72a0f'
+    'gemma-4-12b-it-qat-q4_0-00001-of-00004.gguf' = 'b73a8058dc4d0720d94b447919f833f2fe473f43c65076e060bb3f4d570b24c6'
+    'gemma-4-12b-it-qat-q4_0-00002-of-00004.gguf' = '9904dc85217331da39b3babdcb39f39e630f8ee121c0033c81c82939a968ecd2'
+    'gemma-4-12b-it-qat-q4_0-00003-of-00004.gguf' = '50e0eeb85edf3fbb68013750aabb3c8f9a2ad829b201a81caf6a6d7a5d515a69'
+    'gemma-4-12b-it-qat-q4_0-00004-of-00004.gguf' = '1db95ab578f63fa60bbe4aa3449de999398f482f9f281c6f2dff788e1dfbe53f'
 }
 # Та же модель одним файлом (так она лежит у разработчика): если она уже есть, части не нужны.
-$wholeName = 'Qwen3.5-9B-Q6_K.gguf'
-$wholeSha = '91898433cf5ce0a8f45516a4cc3e9343b6e01d052d01f684309098c66a326c59'
+$wholeName = 'gemma-4-12b-it-qat-q4_0.gguf'
+$wholeSha = '93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b'
 
 function Get-Sha256([string]$Path) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -86,9 +86,13 @@ $whole = Join-Path $modelDir $wholeName
 if ((Test-Path $whole) -and ((Get-Sha256 $whole) -eq $wholeSha)) {
     Write-Output "модель уже есть: $whole"
 } else {
-    Write-Output 'Модель Qwen3.5-9B Q6_K: 4 части, около 7 ГБ'
+    Write-Output 'Модель Gemma 4 12B: 4 части, около 7 ГБ'
     foreach ($name in $parts.Keys) {
         Get-Checked "$partsUrl/$name" (Join-Path $modelDir $name) $parts[$name]
     }
+}
+$old = @(Get-ChildItem $modelDir -Filter 'Qwen3.5-9B-*.gguf' -ErrorAction SilentlyContinue)
+if ($old.Count) {
+    Write-Output ("Прежняя модель больше не нужна, её файлы можно удалить из папки model: {0}" -f (($old | ForEach-Object { $_.Name }) -join ', '))
 }
 Write-Output 'Готово: открой Ключницу, вкладка «Ассистент».'

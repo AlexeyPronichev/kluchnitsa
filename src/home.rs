@@ -5,17 +5,16 @@ use slint::{ComponentHandle, SharedString};
 
 use crate::model::{Account, CategoryKind, Vault};
 use crate::view::{chip_for, fg, bg, model};
-use crate::{search, totp, util, App, AppWindow, AttentionItem, HomeData, PersonTile, RecentItem, SearchResult, SharedProgress, TileRow};
+use crate::{search, totp, util, App, AppWindow, AttentionItem, HomeData, PersonTile, RecentItem, SearchResult, SharedProgress};
 
 /// Через сколько лет пароль считаем «давно не менялся».
 const STALE_YEARS: i64 = 3;
 const MAX_RESULTS: usize = 30;
-const TILES_PER_ROW: usize = 4;
 
 pub fn refresh(app: &App, ui: &AppWindow) {
     let home = ui.global::<HomeData>();
     let v = &app.vault;
-    home.set_people_rows(people_rows(v));
+    home.set_people(model(people(v)));
     home.set_attention(model(attention(v)));
     home.set_shared(model(shared_progress(v)));
     home.set_recent(model(recent(v)));
@@ -35,7 +34,7 @@ fn sorted_by_service<'a>(mut accounts: Vec<&'a Account>) -> Vec<&'a Account> {
     accounts
 }
 
-fn people_rows(v: &Vault) -> slint::ModelRc<TileRow> {
+fn people(v: &Vault) -> Vec<PersonTile> {
     let mut tiles: Vec<PersonTile> = v
         .people
         .iter()
@@ -62,7 +61,6 @@ fn people_rows(v: &Vault) -> slint::ModelRc<TileRow> {
                 fg: fg(p.color),
                 bg: bg(p.color),
                 add: false,
-                filler: false,
                 me: i == 0,
             }
         })
@@ -73,17 +71,7 @@ fn people_rows(v: &Vault) -> slint::ModelRc<TileRow> {
         add: true,
         ..Default::default()
     });
-    let rows: Vec<TileRow> = tiles
-        .chunks(TILES_PER_ROW)
-        .map(|chunk| {
-            let mut items = chunk.to_vec();
-            while items.len() < TILES_PER_ROW {
-                items.push(PersonTile { filler: true, ..Default::default() });
-            }
-            TileRow { items: model(items) }
-        })
-        .collect();
-    model(rows)
+    tiles
 }
 
 fn attention(v: &Vault) -> Vec<AttentionItem> {
@@ -295,7 +283,7 @@ fn results(app: &App) -> (Vec<SearchResult>, String) {
         .filter(|a| {
             let person = v.person(a.person_id).map(|p| p.name.as_str()).unwrap_or("");
             let cat = v.category(a.category_id).map(|c| c.name.as_str()).unwrap_or("");
-            let hay = format!("{} {} {} {} {} {} {} {}", a.kind_words(), a.service, a.url, a.login, a.bind, a.note, person, cat);
+            let hay = format!("{} {person} {cat}", a.search_text());
             search::matches(&hay, query)
         })
         .collect();
@@ -337,7 +325,7 @@ fn results(app: &App) -> (Vec<SearchResult>, String) {
         })
         .collect();
     let line = match total {
-        0 => "Ничего не нашлось. Скоро такие вопросы можно будет задать ассистенту.".to_string(),
+        0 => "Ничего не нашлось. Если это вопрос, его можно задать ассистенту.".to_string(),
         n if n > MAX_RESULTS => format!("Нашлось: {n}, показаны первые {MAX_RESULTS}"),
         n => format!("Нашлось: {n}"),
     };
@@ -379,12 +367,9 @@ mod tests {
     #[test]
     fn people_tiles_end_with_add_tile() {
         let v = demo::vault();
-        let rows = people_rows(&v);
-        use slint::Model;
-        let first = rows.row_data(0).unwrap();
-        let tiles: Vec<PersonTile> = first.items.iter().collect();
-        assert_eq!(tiles.len(), TILES_PER_ROW);
-        assert!(tiles[3].add);
+        let tiles = people(&v);
+        assert_eq!(tiles.len(), v.people.len() + 1);
+        assert!(tiles[v.people.len()].add);
         assert!(tiles[0].me);
     }
 }

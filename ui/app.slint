@@ -1,10 +1,10 @@
 // Главное окно Ключницы: шапка с вкладками, «Хранилище» в три колонки и диалоги.
 
-import { ScrollView, ComboBox, TextEdit, Palette } from "std-widgets.slint";
-import { Theme, Icons, Icon, Btn, IconBtn, Chip, Card, Divider, Input, Field, Segmented } from "theme.slint";
-export { Theme } from "theme.slint";
+import { ScrollView, ComboBox, Palette } from "std-widgets.slint";
+import { Theme, Screen, FocusTrap, Icons, Icon, Btn, IconBtn, SecretButtons, Chip, Card, Divider, Input, Memo, SelText, Field, Segmented } from "theme.slint";
+export { Theme, Edit, Pasted } from "theme.slint";
 import { HomeView, HomeData } from "home.slint";
-export { HomeData, PersonTile, TileRow, AttentionItem, SharedProgress, RecentItem, SearchResult } from "home.slint";
+export { HomeData, PersonTile, AttentionItem, SharedProgress, RecentItem, SearchResult } from "home.slint";
 import { AssistantView, ChatData } from "assistant.slint";
 export { ChatData, ChatItem } from "assistant.slint";
 import { LockScreen, LockData } from "lock.slint";
@@ -55,11 +55,6 @@ export struct CodeItem {
     index: int,
     text: string,
     used: bool,
-    filler: bool,
-}
-
-export struct CodeRow {
-    items: [CodeItem],
 }
 
 export struct Detail {
@@ -79,13 +74,16 @@ export struct Detail {
     // запись с ключами: вместо логина, пароля и кодов показываем ключи
     is-key: bool,
     keys: [string],
+    phone: string,
+    email: string,
+    // привязка другого вида, если она была записана раньше
     bind: string,
     note: string,
     is-old: bool,
     latest-ver: string,
     has-totp: bool,
     has-backup: bool,
-    code-rows: [CodeRow],
+    codes: [CodeItem],
     codes-line: string,
     codes-low: bool,
 }
@@ -123,15 +121,44 @@ component SectionHead inherits Rectangle {
 component NavButton inherits Rectangle {
     in property <NavItem> item;
     in property <bool> dot;
+    // можно перетащить мышью на другое место
+    in property <bool> movable;
     callback pick(int);
     callback edit(int);
+    // указатель при перетаскивании, от верха кнопки
+    callback drag(length);
+    callback drop();
+    callback drag-cancel();
+    property <bool> dragged;
     height: 44px;
     border-radius: 10px;
     background: root.item.selected ? Theme.raised : (ta.has-hover ? Theme.hover : transparent);
+    accessible-role: button;
+    accessible-label: root.item.name;
+    accessible-action-default => {
+        root.pick(root.item.id);
+    }
     ta := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: root.dragged && self.pressed ? MouseCursor.grabbing : MouseCursor.pointer;
+        moved => {
+            if (root.movable && (root.dragged || abs(self.mouse-y - self.pressed-y) > 8px)) {
+                root.dragged = true;
+                root.drag(self.mouse-y);
+            }
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.dragged = false;
+            } else if (e.kind == PointerEventKind.up && root.dragged) {
+                root.drop();
+            } else if (e.kind == PointerEventKind.cancel) {
+                root.drag-cancel();
+            }
+        }
         clicked => {
-            root.pick(root.item.id);
+            if (!root.dragged) {
+                root.pick(root.item.id);
+            }
         }
     }
     HorizontalLayout {
@@ -178,6 +205,15 @@ component NavButton inherits Rectangle {
             horizontal-stretch: 1;
             overflow: elide;
         }
+        if root.movable && ta.has-hover && !root.item.selected: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Icon {
+                d: Icons.grip;
+                tint: Theme.dim;
+                size: 16px;
+            }
+        }
         Text {
             text: "\{root.item.count}";
             color: Theme.sec;
@@ -193,7 +229,10 @@ component NavButton inherits Rectangle {
                 border-radius: 8px;
                 background: eta.has-hover ? Theme.line3 : transparent;
                 accessible-role: button;
-                accessible-label: "Изменить или удалить";
+                accessible-label: "Изменить или удалить: " + root.item.name;
+                accessible-action-default => {
+                    root.edit(root.item.id);
+                }
                 Icon {
                     d: Icons.edit;
                     tint: Theme.ink;
@@ -210,6 +249,89 @@ component NavButton inherits Rectangle {
     }
 }
 
+// Категории в левом столбце: порядок меняется перетаскиванием. «Все» всегда первая.
+component CategoryList inherits Rectangle {
+    in property <[NavItem]> items;
+    callback pick(int);
+    callback edit(int);
+    // id категории и её новое место среди категорий, без учёта «Все»
+    callback move(int, int);
+    property <length> step: 48px;
+    property <int> from: -1;
+    property <length> at;
+    // видимая часть списка; у её края столбец прокручивается следом за указателем
+    in property <length> see-from;
+    in property <length> see-to: 100000px;
+    callback scroll-by(length) -> length;
+    Timer {
+        interval: 16ms;
+        running: root.from > 0 && ((root.at < root.see-from + 24px && root.see-from > 0px) || (root.at > root.see-to - 24px && root.see-to < root.height));
+        triggered => {
+            root.at += root.scroll-by(root.at < root.see-from + 24px ? -7px : 7px);
+        }
+    }
+    // перед какой строкой встанет категория
+    property <int> slot: clamp(round(root.at / root.step), 1, root.items.length);
+    VerticalLayout {
+        spacing: 4px;
+        for c[i] in root.items: NavButton {
+            item: c;
+            dot: true;
+            movable: i > 0 && root.items.length > 2;
+            opacity: root.from == i ? 0.35 : 1;
+            pick(id) => {
+                root.pick(id);
+            }
+            edit(id) => {
+                root.edit(id);
+            }
+            drag(y) => {
+                root.from = i;
+                root.at = i * root.step + y;
+            }
+            drag-cancel => {
+                root.from = -1;
+            }
+            drop => {
+                if (root.from == i) {
+                    root.from = -1;
+                    root.move(c.id, (root.slot > i ? root.slot - 1 : root.slot) - 1);
+                }
+            }
+        }
+    }
+    if root.from > 0: Rectangle {
+        x: 0;
+        y: root.slot * root.step - 4px;
+        width: parent.width;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    if root.from > 0: Rectangle {
+        x: 10px;
+        y: clamp(root.at - 20px, 0px, root.height - 40px);
+        width: parent.width - 20px;
+        height: 40px;
+        border-radius: 10px;
+        background: Theme.toast;
+        border-width: 1px;
+        border-color: Theme.accent;
+        opacity: 0.95;
+        Text {
+            x: 14px;
+            width: parent.width - 28px;
+            height: parent.height;
+            text: root.items[root.from].name;
+            color: Theme.ink;
+            font-size: 15px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
 component SharedCardView inherits Rectangle {
     in property <SharedCard> card;
     callback open(int, int);
@@ -217,6 +339,11 @@ component SharedCardView inherits Rectangle {
     border-radius: 12px;
     border-width: 1px;
     border-color: root.card.missing ? Theme.warn-line : Theme.line2;
+    accessible-role: button;
+    accessible-label: "Общий пароль: " + root.card.title;
+    accessible-action-default => {
+        root.open(root.card.person-id, root.card.category-id);
+    }
     VerticalLayout {
         padding: 12px;
         padding-left: 14px;
@@ -274,6 +401,11 @@ component AccountRowView inherits Rectangle {
     height: 58px;
     border-radius: 12px;
     background: root.entry.selected ? Theme.raised : (ta.has-hover ? Theme.card-hover : transparent);
+    accessible-role: button;
+    accessible-label: root.entry.name;
+    accessible-action-default => {
+        root.pick(root.entry.id);
+    }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
@@ -307,7 +439,7 @@ component AccountRowView inherits Rectangle {
                 font-weight: 500;
                 overflow: elide;
             }
-            Text {
+            if root.entry.login != "": Text {
                 text: root.entry.login;
                 color: Theme.sec;
                 font-size: 13px;
@@ -342,25 +474,31 @@ component AccountRowView inherits Rectangle {
 component FieldRow inherits Rectangle {
     in property <string> label;
     in property <string> value;
-    min-height: 54px;
-    HorizontalLayout {
-        padding-left: 20px;
-        padding-right: 20px;
+    in property <bool> tight;
+    min-height: max(54px, inner.min-height);
+    inner := HorizontalLayout {
+        padding-left: root.tight ? 16px : 20px;
+        padding-right: root.tight ? 16px : 20px;
         padding-top: 10px;
         padding-bottom: 10px;
         spacing: 12px;
         Text {
-            width: 120px;
+            width: root.tight ? 80px : 120px;
             text: root.label;
             color: Theme.sec;
             font-size: 14px;
-            vertical-alignment: center;
+            vertical-alignment: root.height > 70px ? TextVerticalAlignment.top : TextVerticalAlignment.center;
         }
-        Text {
-            text: root.value == "" ? "—" : root.value;
-            color: root.value == "" ? Theme.dim : Theme.ink;
+        if root.value == "": Text {
+            text: "—";
+            color: Theme.dim;
             font-size: 16px;
-            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.value != "": SelText {
+            text: root.value;
+            font-size: 16px;
             vertical-alignment: center;
             horizontal-stretch: 1;
         }
@@ -373,12 +511,19 @@ component CodeButton inherits Rectangle {
     callback take(int);
     height: 44px;
     border-radius: 10px;
-    background: root.item.filler || root.item.used ? transparent : (ta.has-hover ? Theme.hover : Theme.bg);
-    border-width: root.item.filler ? 0px : 1px;
+    background: root.item.used ? transparent : (ta.has-hover ? Theme.hover : Theme.bg);
+    border-width: 1px;
     border-color: root.item.used ? Theme.line : Theme.line3;
+    accessible-role: button;
+    accessible-label: "Код " + root.item.text;
+    accessible-enabled: !root.item.used;
+    accessible-action-default => {
+        root.take(root.item.index);
+    }
     Text {
-        width: parent.width;
+        width: parent.width - 16px;
         height: parent.height;
+        overflow: elide;
         text: root.item.text;
         font-family: Theme.mono;
         font-size: 15px;
@@ -386,16 +531,40 @@ component CodeButton inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    if root.item.used && !root.item.filler: Rectangle {
+    if root.item.used: Rectangle {
         width: parent.width - 36px;
         height: 1px;
         background: Theme.dim;
     }
     ta := TouchArea {
-        enabled: !root.item.filler && !root.item.used;
+        enabled: !root.item.used;
         mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default;
         clicked => {
             root.take(root.item.index);
+        }
+    }
+}
+
+component CodeActions inherits FlexboxLayout {
+    in property <bool> has-totp;
+    in property <bool> has-backup;
+    callback totp();
+    callback backup();
+    spacing: 4px;
+    Btn {
+        text: root.has-totp ? "Ключ приложения" : "Добавить ключ приложения";
+        flat: true;
+        h: 36px;
+        clicked => {
+            root.totp();
+        }
+    }
+    Btn {
+        text: root.has-backup ? "Новые резервные коды" : "Добавить резервные коды";
+        flat: true;
+        h: 36px;
+        clicked => {
+            root.backup();
         }
     }
 }
@@ -409,6 +578,11 @@ component OptionCard inherits Rectangle {
     border-width: 1px;
     border-color: root.checked ? Theme.accent : Theme.line3;
     background: root.checked ? Theme.accent-bg : (ta.has-hover ? Theme.hover : transparent);
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-action-default => {
+        root.clicked();
+    }
     HorizontalLayout {
         padding: 12px;
         padding-left: 14px;
@@ -453,11 +627,27 @@ component OptionCard inherits Rectangle {
     }
 }
 
+// Окно поверх экрана: заголовок и кнопки всегда на виду, середина прокручивается, если не помещается.
 component DialogShell inherits Rectangle {
     in property <string> title;
     in property <string> subtitle;
     in property <string> error;
     in property <length> card-width: 600px;
+    in property <string> ok-text: "Сохранить";
+    in property <string> ok-icon;
+    in property <bool> ok-warn;
+    in property <string> cancel-text: "Отмена";
+    in property <bool> field-first: true;
+    // Esc закрывает окно, кроме тех, где пропал бы длинный набранный текст
+    in property <bool> esc-closes: true;
+    // кнопка слева, например «Удалить»
+    in property <string> extra-text;
+    in property <string> extra-icon;
+    callback ok();
+    callback cancel();
+    callback extra();
+    property <length> pad: Screen.narrow ? 20px : 28px;
+    property <length> margin: Screen.narrow ? 12px : 24px;
     // появление: затемнение проступает, карточка чуть поднимается
     property <float> appear: 0;
     animate appear { duration: 180ms; easing: ease-out; }
@@ -466,44 +656,170 @@ component DialogShell inherits Rectangle {
     }
     opacity: root.appear;
     background: Theme.overlay;
-    TouchArea { }
-    Rectangle {
-        width: min(root.card-width, root.width - 48px);
-        height: min(inner.preferred-height, root.height - 48px);
+    TouchArea {
+        scroll-event(e) => {
+            accept
+        }
+    }
+    FocusTrap {
+      field-first: root.field-first;
+      escape => {
+          if (root.esc-closes) {
+              root.cancel();
+          }
+      }
+      Rectangle {
+        width: min(root.card-width, root.width - 2 * root.margin);
+        height: min(head.preferred-height + body.preferred-height + foot.preferred-height + 1px, root.height - 2 * root.margin);
         y: (root.height - self.height) / 2 + (1 - root.appear) * 16px;
         background: Theme.surface;
         border-radius: 16px;
         border-width: 1px;
         border-color: Theme.line2;
         clip: true;
-        inner := VerticalLayout {
-            padding: 28px;
-            spacing: 16px;
-            Text {
-                text: root.title;
-                font-size: 22px;
-                font-weight: 600;
-                color: Theme.ink;
+        VerticalLayout {
+            head := VerticalLayout {
+                padding: root.pad;
+                padding-bottom: 14px;
+                Text {
+                    text: root.title;
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: Theme.ink;
+                    wrap: word-wrap;
+                }
             }
-            if root.subtitle != "": Text {
-                text: root.subtitle;
-                color: Theme.sec;
-                wrap: word-wrap;
+            sv := ScrollView {
+                vertical-stretch: 1;
+                // если был виден конец, он остаётся виден, пока поле внизу растёт вместе с текстом
+                property <length> full: body.preferred-height;
+                property <length> last-full;
+                changed full => {
+                    if (self.last-full > 0px && self.content-y <= self.visible-height - self.last-full + 2px) {
+                        self.content-y = min(0px, self.visible-height - self.full);
+                    }
+                    self.last-full = self.full;
+                }
+                body := VerticalLayout {
+                    padding-left: root.pad;
+                    padding-right: root.pad;
+                    padding-bottom: 6px;
+                    spacing: 16px;
+                    alignment: start;
+                    if root.subtitle != "": Text {
+                        text: root.subtitle;
+                        color: Theme.sec;
+                        wrap: word-wrap;
+                    }
+                    @children
+                }
             }
-            @children
-            if root.error != "": Text {
-                text: root.error;
-                color: Theme.danger;
-                font-size: 14px;
-                wrap: word-wrap;
+            foot := VerticalLayout {
+                padding: root.pad;
+                padding-top: 14px;
+                spacing: 12px;
+                if root.error != "": Text {
+                    text: root.error;
+                    color: Theme.danger;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    if root.extra-text != "": Btn {
+                        text: root.extra-text;
+                        icon: root.extra-icon;
+                        h: 44px;
+                        horizontal-stretch: 0;
+                        clicked => {
+                            root.extra();
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    Btn {
+                        text: root.cancel-text;
+                        h: 44px;
+                        horizontal-stretch: 0;
+                        clicked => {
+                            root.cancel();
+                        }
+                    }
+                    Btn {
+                        text: root.ok-text;
+                        icon: root.ok-icon;
+                        primary: !root.ok-warn;
+                        warn: root.ok-warn;
+                        h: 44px;
+                        horizontal-stretch: 0;
+                        clicked => {
+                            root.ok();
+                        }
+                    }
+                }
             }
         }
+      }
     }
 }
 
 component FieldLabel inherits Text {
     color: Theme.sec;
     font-size: 14px;
+    min-width: 0px;
+    overflow: elide;
+}
+
+// Кружки с цветами; -1 — «как у категории».
+component ColorPicker inherits FlexboxLayout {
+    in property <bool> can-inherit;
+    in-out property <int> current;
+    spacing: 8px;
+    if root.can-inherit: Rectangle {
+        width: 32px;
+        height: 32px;
+        border-radius: 16px;
+        background: Theme.surface;
+        border-width: root.current < 0 ? 3px : 1px;
+        border-color: root.current < 0 ? Theme.ink : Theme.line3;
+        accessible-role: button;
+        accessible-label: "Как у категории";
+        accessible-action-default => {
+            root.current = -1;
+        }
+        Text {
+            text: "А";
+            color: Theme.sec;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.current = -1;
+            }
+        }
+    }
+    for c[i] in Theme.pal-fg: Rectangle {
+        width: 32px;
+        height: 32px;
+        border-radius: 16px;
+        background: c;
+        border-width: root.current == i ? 3px : 1px;
+        border-color: root.current == i ? Theme.ink : Theme.line3;
+        accessible-role: button;
+        accessible-label: "Цвет \{i + 1}";
+        accessible-action-default => {
+            root.current = i;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.current = i;
+            }
+        }
+    }
 }
 
 export component AppWindow inherits Window {
@@ -511,8 +827,11 @@ export component AppWindow inherits Window {
     icon: @image-url("icon.png");
     preferred-width: 1440px;
     preferred-height: 920px;
-    min-width: 1100px;
-    min-height: 680px;
+    min-width: 480px;
+    min-height: 480px;
+    // Без явного предела окно сжимается вслед за содержимым, пока карточка или вкладка ещё не создана.
+    max-width: 100000px;
+    max-height: 100000px;
     background: Theme.bg;
     default-font-family: "Segoe UI";
     default-font-size: 15px;
@@ -529,11 +848,41 @@ export component AppWindow inherits Window {
     changed dark-mode => {
         Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
     }
+    changed width => {
+        Screen.width = self.width;
+    }
+    changed height => {
+        Screen.height = self.height;
+    }
     init => {
         Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+        Screen.width = self.width;
+        Screen.height = self.height;
     }
+
+    // Раскладка хранилища по ширине окна: 3 — все столбцы, 2 — слева категории, справа список
+    // или карточка, 1 — что-то одно.
+    property <int> cols: Screen.width >= 1080px ? 3 : Screen.width >= 700px ? 2 : 1;
+    // что показать, когда всё сразу не помещается: 0 — профили и категории, 1 — список, 2 — карточку
+    in-out property <int> pane: 1;
+    property <bool> show-side: root.cols > 1 || root.pane == 0;
+    property <bool> show-card: root.detail.present && (root.cols == 3 || root.pane == 2);
+    property <bool> show-list: root.cols == 3 || (!root.show-card && (root.cols == 2 || root.pane != 0));
+    property <length> side-w: root.cols == 1 ? Screen.width : Screen.width >= 1240px ? 268px : 240px;
+    property <length> list-w: Screen.width >= 1240px ? 400px : 340px;
+    property <length> card-w: Screen.width - (root.cols == 1 ? 0px : root.side-w) - (root.cols == 3 ? root.list-w : 0px);
+    property <bool> tight: root.card-w < 660px;
+    property <length> card-pad: root.tight ? 16px : 36px;
+    property <length> row-pad: root.tight ? 16px : 20px;
+    // место в шапке карточки между значком и кнопкой «Изменить»
+    property <length> head-w: root.card-w - 2 * root.card-pad - (root.tight ? 206px : 216px);
+    property <int> codes-in-row: root.tight ? 2 : 4;
+    property <length> code-w: (root.card-w - 2 * root.card-pad - 2 * root.row-pad - (root.codes-in-row - 1) * 8px) / root.codes-in-row - 1px;
+
     in property <[NavItem]> people;
     in property <[NavItem]> categories;
+    // «Личный · Все»: что сейчас в списке
+    in property <string> place-line;
     in property <[SharedCard]> shared-cards;
     in property <[AccountGroup]> groups;
     in property <bool> list-empty;
@@ -558,7 +907,10 @@ export component AppWindow inherits Window {
     in-out property <string> form-url;
     in-out property <string> form-login;
     in-out property <string> form-password;
+    in-out property <string> form-phone;
+    in-out property <string> form-email;
     in-out property <string> form-bind;
+    in property <bool> form-has-bind;
     in-out property <string> form-note;
     in property <[string]> form-people;
     in property <[string]> form-categories;
@@ -572,9 +924,17 @@ export component AppWindow inherits Window {
     in-out property <string> category-name;
     in-out property <bool> category-shared: true;
     in-out property <int> category-color;
+    in-out property <int> category-place;
+    in property <int> category-total;
     in property <string> shared-title;
     in property <string> shared-info;
     in-out property <string> shared-password;
+    // 0 — новая версия, 1 — исправить уже сохранённую
+    in-out property <int> shared-mode;
+    in property <[string]> shared-versions;
+    in-out property <int> shared-version-index;
+    // чей это ключ или коды
+    in property <string> codes-owner;
     in-out property <string> codes-text;
     in-out property <string> totp-input;
     in property <bool> totp-exists;
@@ -609,7 +969,15 @@ export component AppWindow inherits Window {
     callback form-kind-changed();
     callback generate-form-password();
     callback generate-shared-password();
+    callback shared-mode-changed();
+    callback move-category(int, int);
     callback save-account();
+    // Enter в поле аккаунта; новую запись, где есть только название, он не сохраняет
+    function enter-in-form() {
+        if (root.form-edit || root.form-login != "") {
+            root.save-account();
+        }
+    }
     callback ask-delete-account();
     callback confirm-yes();
     callback save-person();
@@ -631,12 +999,12 @@ export component AppWindow inherits Window {
         Rectangle {
             height: 64px;
             HorizontalLayout {
-                padding-left: 28px;
-                padding-right: 28px;
-                spacing: 6px;
-                HorizontalLayout {
+                padding-left: Screen.pad;
+                padding-right: Screen.pad;
+                spacing: Screen.width >= 560px ? 6px : 2px;
+                if Screen.width >= 620px: HorizontalLayout {
                     spacing: 10px;
-                    padding-right: 20px;
+                    padding-right: Screen.width >= 820px ? 20px : 8px;
                     horizontal-stretch: 0;
                     VerticalLayout {
                         alignment: center;
@@ -652,7 +1020,7 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    Text {
+                    if Screen.width >= 820px: Text {
                         text: "Ключница";
                         font-size: 18px;
                         font-weight: 600;
@@ -676,8 +1044,8 @@ export component AppWindow inherits Window {
                         }
                         background: root.tab == i ? Theme.raised : (tta.has-hover ? Theme.hover : transparent);
                         HorizontalLayout {
-                            padding-left: 14px;
-                            padding-right: 14px;
+                            padding-left: Screen.width >= 560px ? 14px : 9px;
+                            padding-right: Screen.width >= 560px ? 14px : 9px;
                             Text {
                                 text: t;
                                 color: root.tab == i ? Theme.ink : Theme.sec;
@@ -702,7 +1070,6 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     alignment: center;
                     horizontal-stretch: 0;
-                    spacing: 8px;
                     padding-top: 10px;
                     padding-bottom: 10px;
                     security-btn := IconBtn {
@@ -712,6 +1079,9 @@ export component AppWindow inherits Window {
                             LockData.open-security();
                         }
                     }
+                    Rectangle {
+                        width: 8px;
+                    }
                     theme-btn := IconBtn {
                         // значок показывает текущую тему, подсказка — что будет по нажатию
                         icon: Theme.dark ? Icons.moon : Icons.sun;
@@ -719,6 +1089,9 @@ export component AppWindow inherits Window {
                         clicked => {
                             root.toggle-theme();
                         }
+                    }
+                    Rectangle {
+                        width: LockData.encrypted ? 8px : 0px;
                     }
                     lock-btn := IconBtn {
                         icon: Icons.lock;
@@ -739,18 +1112,29 @@ export component AppWindow inherits Window {
         }
 
         // ---------- хранилище ----------
-        if root.tab == 1: HorizontalLayout {
+        // под замком вкладок нет: до их полей не дойти ни мышью, ни клавишей Tab
+        if root.tab == 1 && LockData.mode == 0: HorizontalLayout {
             vertical-stretch: 1;
             // профили, категории, общие пароли
-            Rectangle {
-                width: 268px;
+            if root.show-side: Rectangle {
+                width: root.side-w;
                 background: Theme.side;
-                ScrollView {
+                side-view := ScrollView {
                     VerticalLayout {
                         padding: 14px;
-                        padding-top: 14px;
                         spacing: 4px;
                         alignment: start;
+                        if root.cols == 1: HorizontalLayout {
+                            alignment: start;
+                            Btn {
+                                text: "К списку";
+                                icon: Icons.back;
+                                flat: true;
+                                clicked => {
+                                    root.pane = 1;
+                                }
+                            }
+                        }
                         SectionHead {
                             text: "Профили";
                             can-add: true;
@@ -762,6 +1146,7 @@ export component AppWindow inherits Window {
                             item: p;
                             pick(id) => {
                                 root.select-person(id);
+                                root.pane = 1;
                             }
                             edit(id) => {
                                 root.edit-person(id);
@@ -774,14 +1159,25 @@ export component AppWindow inherits Window {
                                 root.add-category();
                             }
                         }
-                        for c in root.categories: NavButton {
-                            item: c;
-                            dot: true;
+                        CategoryList {
+                            items: root.categories;
+                            see-from: -side-view.content-y - self.y;
+                            see-to: self.see-from + side-view.visible-height;
+                            property <length> was;
+                            scroll-by(d) => {
+                                self.was = side-view.content-y;
+                                side-view.content-y = min(0px, max(side-view.visible-height - side-view.content-height, side-view.content-y - d));
+                                return self.was - side-view.content-y;
+                            }
                             pick(id) => {
                                 root.select-category(id);
+                                root.pane = 1;
                             }
                             edit(id) => {
                                 root.edit-category(id);
+                            }
+                            move(id, place) => {
+                                root.move-category(id, place);
                             }
                         }
                         SectionHead {
@@ -821,35 +1217,55 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // список аккаунтов: пока аккаунт не выбран, занимает всё место, карточки справа нет
-            Rectangle {
-                min-width: 400px;
-                max-width: root.detail.present ? 400px : 100000px;
-                horizontal-stretch: root.detail.present ? 0 : 1;
+            // список аккаунтов: рядом с карточкой узкий, без неё занимает всё место
+            if root.show-list: Rectangle {
+                min-width: root.show-card ? root.list-w : 0px;
+                max-width: root.show-card ? root.list-w : 100000px;
+                horizontal-stretch: root.show-card ? 0 : 1;
                 background: Theme.list;
                 VerticalLayout {
+                    if root.cols == 1: HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-top: 10px;
+                        alignment: start;
+                        Btn {
+                            text: root.place-line;
+                            icon: Icons.menu;
+                            flat: true;
+                            can-shrink: true;
+                            max-width: Screen.width - 24px;
+                            clicked => {
+                                root.pane = 0;
+                            }
+                        }
+                    }
                     Rectangle {
-                        height: 76px;
+                        height: root.cols == 1 ? 64px : 76px;
                         HorizontalLayout {
-                            padding: 16px;
+                            padding-left: 16px;
+                            padding-right: 16px;
                             spacing: 8px;
                             VerticalLayout {
                                 alignment: center;
                                 horizontal-stretch: 1;
                                 Input {
                                     text <=> root.search-text;
-                                    placeholder: "Сервис, логин или почта";
+                                    placeholder: "Сервис, логин, телефон или почта";
                                     edited(t) => {
                                         root.search-changed(t);
                                     }
                                 }
                             }
-                            IconBtn {
-                                icon: Icons.plus;
-                                label: "Добавить аккаунт или ключ";
-                                primary: true;
-                                clicked => {
-                                    root.add-account();
+                            VerticalLayout {
+                                alignment: center;
+                                IconBtn {
+                                    icon: Icons.plus;
+                                    label: "Добавить аккаунт или ключ";
+                                    primary: true;
+                                    clicked => {
+                                        root.add-account();
+                                    }
                                 }
                             }
                         }
@@ -878,6 +1294,7 @@ export component AppWindow inherits Window {
                                         font-size: 13px;
                                         font-weight: 500;
                                         horizontal-stretch: 1;
+                                        overflow: elide;
                                     }
                                     Text {
                                         text: g.sub;
@@ -889,6 +1306,7 @@ export component AppWindow inherits Window {
                                     entry: r;
                                     pick(id) => {
                                         root.select-account(id);
+                                        root.pane = 2;
                                     }
                                 }
                             }
@@ -912,7 +1330,7 @@ export component AppWindow inherits Window {
             }
 
             // карточка аккаунта: только когда аккаунт выбран
-            if root.detail.present: Rectangle {
+            if root.show-card: Rectangle {
                 horizontal-stretch: 1;
                 // карточка проявляется и чуть выезжает справа
                 property <float> appear: 0;
@@ -922,30 +1340,41 @@ export component AppWindow inherits Window {
                 }
                 opacity: self.appear;
                 ScrollView {
-                x: (1 - parent.appear) * 24px;
-                width: parent.width;
-                height: parent.height;
-                VerticalLayout {
-                    padding: 28px;
-                    padding-left: 36px;
-                    padding-right: 36px;
-                    spacing: 18px;
-                    alignment: start;
-                    if root.detail.present: VerticalLayout {
+                    x: (1 - parent.appear) * 24px;
+                    width: parent.width;
+                    height: parent.height;
+                    VerticalLayout {
+                        padding-top: root.tight ? 16px : 28px;
+                        padding-bottom: 28px;
+                        padding-left: root.card-pad;
+                        padding-right: root.card-pad;
                         spacing: 18px;
+                        alignment: start;
+                        if root.cols < 3: HorizontalLayout {
+                            alignment: start;
+                            Btn {
+                                text: "К списку";
+                                icon: Icons.back;
+                                flat: true;
+                                h: 34px;
+                                clicked => {
+                                    root.pane = 1;
+                                }
+                            }
+                        }
                         HorizontalLayout {
                             spacing: 16px;
                             VerticalLayout {
                                 alignment: start;
                                 Rectangle {
-                                    width: 64px;
-                                    height: 64px;
+                                    width: root.tight ? 52px : 64px;
+                                    height: self.width;
                                     border-radius: 16px;
                                     background: root.detail.logo-bg;
                                     Text {
                                         text: root.detail.initial;
                                         color: root.detail.logo-fg;
-                                        font-size: 26px;
+                                        font-size: root.tight ? 22px : 26px;
                                         font-weight: 600;
                                     }
                                 }
@@ -954,41 +1383,38 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 spacing: 8px;
                                 alignment: center;
-                                Text {
+                                SelText {
                                     text: root.detail.name;
-                                    font-size: 30px;
+                                    font-size: root.tight ? 24px : 30px;
                                     font-weight: 600;
-                                    color: Theme.ink;
-                                    overflow: elide;
                                 }
-                                HorizontalLayout {
+                                if root.detail.url != "": SelText {
+                                    text: root.detail.url;
+                                    color: Theme.sec;
+                                    font-size: 14px;
+                                }
+                                FlexboxLayout {
                                     spacing: 8px;
-                                    alignment: start;
-                                    if root.detail.url != "": Text {
-                                        text: root.detail.url + "  ·";
-                                        color: Theme.sec;
-                                        font-size: 14px;
-                                        vertical-alignment: center;
-                                    }
+                                    spacing-vertical: 4px;
+                                    cross-axis-alignment: center;
                                     Text {
+                                        max-width: root.head-w;
+                                        overflow: elide;
                                         text: "профиль: " + root.detail.owner;
                                         color: Theme.sec;
                                         font-size: 14px;
-                                        vertical-alignment: center;
                                     }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Chip {
-                                            text: root.detail.category;
-                                            fg: root.detail.cat-fg;
-                                            bg: root.detail.cat-bg;
-                                        }
+                                    Chip {
+                                        max-width: root.head-w;
+                                        can-shrink: true;
+                                        text: root.detail.category;
+                                        fg: root.detail.cat-fg;
+                                        bg: root.detail.cat-bg;
                                     }
                                     Text {
                                         text: "изменён " + root.detail.updated;
                                         color: Theme.sec;
                                         font-size: 14px;
-                                        vertical-alignment: center;
                                     }
                                 }
                             }
@@ -1029,6 +1455,7 @@ export component AppWindow inherits Window {
                                         text: "Ещё на старой версии общего пароля";
                                         color: Theme.warn-ink;
                                         font-weight: 600;
+                                        wrap: word-wrap;
                                     }
                                     Text {
                                         text: "Если пароль на сайте уже сменён, перенеси аккаунт на " + root.detail.latest-ver + ".";
@@ -1055,8 +1482,8 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 HorizontalLayout {
                                     padding: 18px;
-                                    padding-left: 20px;
-                                    padding-right: 20px;
+                                    padding-left: root.row-pad;
+                                    padding-right: root.row-pad;
                                     padding-bottom: 8px;
                                     spacing: 8px;
                                     Text {
@@ -1067,19 +1494,18 @@ export component AppWindow inherits Window {
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
                                     }
-                                    Btn {
-                                        text: root.password-shown ? "Скрыть" : "Показать";
-                                        icon: root.password-shown ? Icons.eye-off : Icons.eye;
-                                        h: 44px;
+                                    SecretButtons {
+                                        shown: root.password-shown;
+                                        can-copy: false;
                                         horizontal-stretch: 0;
-                                        clicked => {
+                                        toggle => {
                                             root.toggle-password();
                                         }
                                     }
                                 }
                                 for key[i] in root.detail.keys: HorizontalLayout {
-                                    padding-left: 20px;
-                                    padding-right: 20px;
+                                    padding-left: root.row-pad;
+                                    padding-right: root.row-pad;
                                     padding-top: 6px;
                                     padding-bottom: 6px;
                                     spacing: 12px;
@@ -1120,11 +1546,13 @@ export component AppWindow inherits Window {
                                 FieldRow {
                                     label: "Описание";
                                     value: root.detail.login;
+                                    tight: root.tight;
                                 }
                                 Divider { }
                                 FieldRow {
                                     label: "Заметка";
                                     value: root.detail.note;
+                                    tight: root.tight;
                                 }
                             }
                         }
@@ -1134,6 +1562,7 @@ export component AppWindow inherits Window {
                                 FieldRow {
                                     label: "Логин";
                                     value: root.detail.login;
+                                    tight: root.tight;
                                     VerticalLayout {
                                         alignment: center;
                                         IconBtn {
@@ -1147,15 +1576,15 @@ export component AppWindow inherits Window {
                                 }
                                 Divider { }
                                 VerticalLayout {
-                                    padding-left: 20px;
-                                    padding-right: 20px;
+                                    padding-left: root.row-pad;
+                                    padding-right: root.row-pad;
                                     padding-top: 12px;
                                     padding-bottom: 12px;
                                     spacing: 8px;
                                     HorizontalLayout {
                                         spacing: 12px;
                                         Text {
-                                            width: 120px;
+                                            width: root.tight ? 80px : 120px;
                                             text: "Пароль";
                                             color: Theme.sec;
                                             font-size: 14px;
@@ -1165,37 +1594,36 @@ export component AppWindow inherits Window {
                                             horizontal-stretch: 1;
                                             text: root.password-text;
                                             font-family: Theme.mono;
-                                            font-size: 21px;
+                                            font-size: root.tight ? 18px : 21px;
                                             color: Theme.ink;
                                             vertical-alignment: center;
-                                            wrap: word-wrap;
+                                            wrap: char-wrap;
                                         }
-                                        VerticalLayout {
+                                        if !root.tight: VerticalLayout {
                                             alignment: center;
-                                            Btn {
-                                                text: root.password-shown ? "Скрыть" : "Показать";
-                                                icon: root.password-shown ? Icons.eye-off : Icons.eye;
-                                                h: 44px;
-                                                clicked => {
+                                            horizontal-stretch: 0;
+                                            SecretButtons {
+                                                shown: root.password-shown;
+                                                toggle => {
                                                     root.toggle-password();
                                                 }
-                                            }
-                                        }
-                                        VerticalLayout {
-                                            alignment: center;
-                                            Btn {
-                                                text: "Копировать";
-                                                icon: Icons.copy;
-                                                primary: true;
-                                                h: 44px;
-                                                clicked => {
+                                                copy => {
                                                     root.copy-password();
                                                 }
                                             }
                                         }
                                     }
+                                    if root.tight: SecretButtons {
+                                        shown: root.password-shown;
+                                        toggle => {
+                                            root.toggle-password();
+                                        }
+                                        copy => {
+                                            root.copy-password();
+                                        }
+                                    }
                                     HorizontalLayout {
-                                        padding-left: 132px;
+                                        padding-left: root.tight ? 0px : 132px;
                                         spacing: 8px;
                                         VerticalLayout {
                                             alignment: center;
@@ -1214,15 +1642,29 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                Divider { }
-                                FieldRow {
+                                if root.detail.phone != "": Divider { }
+                                if root.detail.phone != "": FieldRow {
+                                    label: "Телефон";
+                                    value: root.detail.phone;
+                                    tight: root.tight;
+                                }
+                                if root.detail.email != "": Divider { }
+                                if root.detail.email != "": FieldRow {
+                                    label: "Почта";
+                                    value: root.detail.email;
+                                    tight: root.tight;
+                                }
+                                if root.detail.bind != "": Divider { }
+                                if root.detail.bind != "": FieldRow {
                                     label: "Привязка";
                                     value: root.detail.bind;
+                                    tight: root.tight;
                                 }
                                 Divider { }
                                 FieldRow {
                                     label: "Заметка";
                                     value: root.detail.note;
+                                    tight: root.tight;
                                 }
                             }
                         }
@@ -1230,8 +1672,8 @@ export component AppWindow inherits Window {
                         if !root.detail.is-key: Card {
                             VerticalLayout {
                                 padding: 18px;
-                                padding-left: 20px;
-                                padding-right: 20px;
+                                padding-left: root.row-pad;
+                                padding-right: root.row-pad;
                                 spacing: 14px;
                                 HorizontalLayout {
                                     spacing: 8px;
@@ -1250,78 +1692,76 @@ export component AppWindow inherits Window {
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
                                     }
-                                    Btn {
-                                        text: root.detail.has-totp ? "Ключ приложения" : "Добавить ключ приложения";
-                                        flat: true;
-                                        h: 36px;
-                                        clicked => {
+                                    if root.card-w >= 760px: CodeActions {
+                                        has-totp: root.detail.has-totp;
+                                        has-backup: root.detail.has-backup;
+                                        horizontal-stretch: 0;
+                                        totp => {
                                             root.open-totp();
                                         }
-                                    }
-                                    Btn {
-                                        text: root.detail.has-backup ? "Новые резервные коды" : "Добавить резервные коды";
-                                        flat: true;
-                                        h: 36px;
-                                        clicked => {
+                                        backup => {
                                             root.open-codes();
                                         }
                                     }
                                 }
-                                if root.detail.has-totp: HorizontalLayout {
+                                if root.card-w < 760px: CodeActions {
+                                    has-totp: root.detail.has-totp;
+                                    has-backup: root.detail.has-backup;
+                                    totp => {
+                                        root.open-totp();
+                                    }
+                                    backup => {
+                                        root.open-codes();
+                                    }
+                                }
+                                if root.detail.has-totp: FlexboxLayout {
                                     spacing: 16px;
+                                    spacing-vertical: 10px;
+                                    cross-axis-alignment: center;
                                     Text {
-                                        width: 120px;
+                                        width: root.tight ? 100px : 120px;
                                         text: "Из приложения";
                                         color: Theme.sec;
                                         font-size: 14px;
-                                        vertical-alignment: center;
                                     }
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        spacing: 6px;
-                                        alignment: center;
-                                        HorizontalLayout {
-                                            spacing: 12px;
-                                            alignment: start;
-                                            Text {
-                                                text: root.totp-code;
-                                                font-family: Theme.mono;
-                                                font-size: 30px;
-                                                color: Theme.ink;
-                                            }
-                                            Text {
-                                                text: "ещё \{root.totp-secs} с";
-                                                color: Theme.sec;
-                                                font-size: 14px;
-                                                vertical-alignment: center;
-                                            }
+                                    Rectangle {
+                                        width: 240px;
+                                        height: 50px;
+                                        Text {
+                                            x: 0;
+                                            y: 0;
+                                            text: root.totp-code;
+                                            font-family: Theme.mono;
+                                            font-size: 30px;
+                                            color: Theme.ink;
                                         }
-                                        HorizontalLayout {
-                                            alignment: start;
+                                        Text {
+                                            x: 136px;
+                                            y: 12px;
+                                            text: "ещё \{root.totp-secs} с";
+                                            color: Theme.sec;
+                                            font-size: 14px;
+                                        }
+                                        Rectangle {
+                                            y: 44px;
+                                            height: 4px;
+                                            border-radius: 2px;
+                                            background: Theme.track;
                                             Rectangle {
-                                                width: 240px;
+                                                x: 0;
+                                                width: parent.width * root.totp-secs / 30;
                                                 height: 4px;
                                                 border-radius: 2px;
-                                                background: Theme.track;
-                                                Rectangle {
-                                                    x: 0;
-                                                    width: parent.width * root.totp-secs / 30;
-                                                    height: 4px;
-                                                    border-radius: 2px;
-                                                    background: root.totp-secs <= 5 ? Theme.warn : Theme.accent;
-                                                }
+                                                background: root.totp-secs <= 5 ? Theme.warn : Theme.accent;
                                             }
                                         }
                                     }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Btn {
-                                            text: "Копировать код";
-                                            icon: Icons.copy;
-                                            h: 44px;
-                                            clicked => {
-                                                root.copy-totp();
-                                            }
+                                    Btn {
+                                        text: "Копировать код";
+                                        icon: Icons.copy;
+                                        h: 44px;
+                                        clicked => {
+                                            root.copy-totp();
                                         }
                                     }
                                 }
@@ -1334,6 +1774,7 @@ export component AppWindow inherits Window {
                                 if root.detail.has-backup: VerticalLayout {
                                     spacing: 10px;
                                     HorizontalLayout {
+                                        spacing: 8px;
                                         Text {
                                             text: "Резервные коды";
                                             font-weight: 500;
@@ -1347,11 +1788,11 @@ export component AppWindow inherits Window {
                                             font-weight: root.detail.codes-low ? 500 : 400;
                                         }
                                     }
-                                    for cr in root.detail.code-rows: HorizontalLayout {
+                                    FlexboxLayout {
                                         spacing: 8px;
-                                        for c in cr.items: CodeButton {
+                                        for c in root.detail.codes: CodeButton {
                                             item: c;
-                                            horizontal-stretch: 1;
+                                            width: root.code-w;
                                             take(i) => {
                                                 root.take-code(i);
                                             }
@@ -1361,11 +1802,13 @@ export component AppWindow inherits Window {
                                         text: "Нажми на код: он скопируется и зачеркнётся.";
                                         color: Theme.sec;
                                         font-size: 13px;
+                                        wrap: word-wrap;
                                     }
                                 }
                                 if !root.detail.has-totp && !root.detail.has-backup: Text {
                                     text: "У этого аккаунта нет одноразовых кодов.";
                                     color: Theme.sec;
+                                    wrap: word-wrap;
                                 }
                             }
                         }
@@ -1378,11 +1821,10 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            }
         }
 
         // ---------- главная ----------
-        if root.tab == 0: HomeView {
+        if root.tab == 0 && LockData.mode == 0: HomeView {
             vertical-stretch: 1;
             add-person => {
                 root.add-person();
@@ -1402,7 +1844,7 @@ export component AppWindow inherits Window {
         }
 
         // ---------- ассистент ----------
-        if root.tab == 2: AssistantView {
+        if root.tab == 2 && LockData.mode == 0: AssistantView {
             vertical-stretch: 1;
         }
     }
@@ -1410,8 +1852,8 @@ export component AppWindow inherits Window {
     // ---------- подсказка к кнопкам в шапке ----------
     property <int> hint-index: lock-btn.hovered && LockData.encrypted ? 0 : theme-btn.hovered ? 1 : security-btn.hovered ? 2 : -1;
     // правый край кнопки под курсором; без замка кнопки сдвинуты к краю
-    property <length> hint-right: root.width - 28px - (root.hint-index == 0 ? 0px
-        : (LockData.encrypted ? 52px : 8px) + (root.hint-index == 2 ? 52px : 0px));
+    property <length> hint-right: root.width - Screen.pad - (root.hint-index == 0 ? 0px
+        : (LockData.encrypted ? 52px : 0px) + (root.hint-index == 2 ? 52px : 0px));
     if root.hint-index >= 0: Rectangle {
         x: root.hint-right - self.width + 4px;
         y: 60px;
@@ -1443,7 +1885,7 @@ export component AppWindow inherits Window {
         opacity: self.appear;
         y: root.height - 80px + (1 - self.appear) * 12px;
         height: 48px;
-        width: min(toast.preferred-width, root.width - 80px);
+        width: min(toast.preferred-width, root.width - 2 * Screen.pad);
         border-radius: 12px;
         background: Theme.toast;
         border-width: 1px;
@@ -1476,6 +1918,18 @@ export component AppWindow inherits Window {
         title: root.form-kind == 1 ? (root.form-edit ? "Изменить ключ" : "Новый ключ") : (root.form-edit ? "Изменить аккаунт" : "Новый аккаунт");
         error: root.dialog-error;
         card-width: 640px;
+        esc-closes: false;
+        extra-text: root.form-edit ? "Удалить" : "";
+        extra-icon: Icons.trash;
+        ok => {
+            root.save-account();
+        }
+        cancel => {
+            root.close-dialog();
+        }
+        extra => {
+            root.ask-delete-account();
+        }
         if !root.form-edit: Segmented {
             items: ["Аккаунт", "Ключ"];
             current <=> root.form-kind;
@@ -1488,22 +1942,33 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 spacing: 6px;
                 horizontal-stretch: 1;
+                preferred-width: 1px;
                 FieldLabel {
                     text: root.form-kind == 1 ? "Программа или сервис" : "Сервис";
                 }
                 Input {
+                    init => {
+                        self.focus-field();
+                    }
                     text <=> root.form-service;
+                    accepted => {
+                        root.enter-in-form();
+                    }
                     placeholder: root.form-kind == 1 ? "Например, Malwarebytes" : "Например, Ozon";
                 }
             }
             VerticalLayout {
                 spacing: 6px;
                 horizontal-stretch: 1;
+                preferred-width: 1px;
                 FieldLabel {
                     text: "Адрес сайта";
                 }
                 Input {
                     text <=> root.form-url;
+                    accepted => {
+                        root.enter-in-form();
+                    }
                     placeholder: root.form-kind == 1 ? "malwarebytes.com" : "ozon.ru";
                 }
             }
@@ -1513,10 +1978,12 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 spacing: 6px;
                 horizontal-stretch: 1;
+                preferred-width: 1px;
                 FieldLabel {
                     text: "Профиль";
                 }
                 ComboBox {
+                    height: 40px;
                     model: root.form-people;
                     current-index <=> root.form-person-index;
                     selected(v) => {
@@ -1527,10 +1994,12 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 spacing: 6px;
                 horizontal-stretch: 1;
+                preferred-width: 1px;
                 FieldLabel {
                     text: "Категория";
                 }
                 ComboBox {
+                    height: 40px;
                     model: root.form-categories;
                     current-index <=> root.form-category-index;
                     selected(v) => {
@@ -1544,19 +2013,22 @@ export component AppWindow inherits Window {
             FieldLabel {
                 text: "Ключи, каждый с новой строки";
             }
-            TextEdit {
+            Memo {
                 text <=> root.form-keys;
-                height: 104px;
                 font-size: 16px;
+                min-text: 64px;
             }
         }
         VerticalLayout {
             spacing: 6px;
             FieldLabel {
-                text: root.form-kind == 1 ? "Описание, если нужно" : "Логин, почта или телефон";
+                text: root.form-kind == 1 ? "Описание, если нужно" : "Логин, почта или телефон для входа";
             }
             Input {
                 text <=> root.form-login;
+                accepted => {
+                    root.enter-in-form();
+                }
                 placeholder: root.form-kind == 1 ? "Лицензия Premium на 2 компьютера" : "ivan@example.ru";
             }
         }
@@ -1592,27 +2064,64 @@ export component AppWindow inherits Window {
                 spacing: 8px;
                 Input {
                     text <=> root.form-password;
+                    accepted => {
+                        root.enter-in-form();
+                    }
                     horizontal-stretch: 1;
                     font-size: 16px;
                 }
                 Btn {
                     text: "Сгенерировать";
                     icon: Icons.dice;
-                    h: 34px;
                     clicked => {
                         root.generate-form-password();
                     }
                 }
             }
         }
-        if root.form-kind == 0: VerticalLayout {
+        if root.form-kind == 0: HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 6px;
+                horizontal-stretch: 1;
+                preferred-width: 1px;
+                FieldLabel {
+                    text: "Привязан телефон";
+                }
+                Input {
+                    text <=> root.form-phone;
+                    accepted => {
+                        root.enter-in-form();
+                    }
+                    placeholder: "Если есть";
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                horizontal-stretch: 1;
+                preferred-width: 1px;
+                FieldLabel {
+                    text: "Привязана почта";
+                }
+                Input {
+                    text <=> root.form-email;
+                    accepted => {
+                        root.enter-in-form();
+                    }
+                    placeholder: "Если есть";
+                }
+            }
+        }
+        if root.form-kind == 0 && root.form-has-bind: VerticalLayout {
             spacing: 6px;
             FieldLabel {
-                text: "Привязка: куда приходят коды, какой телефон или почта";
+                text: "Другая привязка";
             }
             Input {
                 text <=> root.form-bind;
-                placeholder: "Код по СМС на +7 900 000-00-00";
+                accepted => {
+                    root.enter-in-form();
+                }
             }
         }
         VerticalLayout {
@@ -1620,45 +2129,9 @@ export component AppWindow inherits Window {
             FieldLabel {
                 text: "Цвет значка";
             }
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-                Rectangle {
-                    width: 32px;
-                    height: 32px;
-                    border-radius: 16px;
-                    background: Theme.surface;
-                    border-width: root.form-color < 0 ? 3px : 1px;
-                    border-color: root.form-color < 0 ? Theme.ink : Theme.line3;
-                    accessible-role: button;
-                    accessible-label: "Как у категории";
-                    Text {
-                        text: "А";
-                        color: Theme.sec;
-                        font-size: 13px;
-                        font-weight: 600;
-                    }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.form-color = -1;
-                        }
-                    }
-                }
-                for c[i] in Theme.pal-fg: Rectangle {
-                    width: 32px;
-                    height: 32px;
-                    border-radius: 16px;
-                    background: c;
-                    border-width: root.form-color == i ? 3px : 1px;
-                    border-color: root.form-color == i ? Theme.ink : Theme.line3;
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.form-color = i;
-                        }
-                    }
-                }
+            ColorPicker {
+                can-inherit: true;
+                current <=> root.form-color;
             }
             Text {
                 text: "«А» — цвет категории.";
@@ -1671,39 +2144,10 @@ export component AppWindow inherits Window {
             FieldLabel {
                 text: "Заметка";
             }
-            Input {
+            Memo {
                 text <=> root.form-note;
+                min-text: 40px;
                 placeholder: root.form-kind == 1 ? "Где куплен, до какого числа действует" : "Секретный вопрос, кодовое слово, что угодно";
-            }
-        }
-        HorizontalLayout {
-            spacing: 10px;
-            padding-top: 6px;
-            if root.form-edit: Btn {
-                text: "Удалить";
-                icon: Icons.trash;
-                h: 44px;
-                clicked => {
-                    root.ask-delete-account();
-                }
-            }
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-            Btn {
-                text: "Отмена";
-                h: 44px;
-                clicked => {
-                    root.close-dialog();
-                }
-            }
-            Btn {
-                text: "Сохранить";
-                primary: true;
-                h: 44px;
-                clicked => {
-                    root.save-account();
-                }
             }
         }
     }
@@ -1714,13 +2158,31 @@ export component AppWindow inherits Window {
         title: root.person-edit ? "Изменить профиль" : "Новый профиль";
         subtitle: root.person-edit ? "Новое название и цвет сразу появятся везде." : "У профиля свои аккаунты и свои общие пароли в каждой категории. Например, отдельный профиль для работы или для каждого члена семьи.";
         error: root.dialog-error;
-        card-width: 540px;
+        card-width: 580px;
+        extra-text: root.person-edit ? "Удалить" : "";
+        extra-icon: Icons.trash;
+        ok-text: root.person-edit ? "Сохранить" : "Добавить";
+        ok => {
+            root.save-person();
+        }
+        cancel => {
+            root.close-dialog();
+        }
+        extra => {
+            root.ask-delete-person();
+        }
         VerticalLayout {
             spacing: 6px;
             FieldLabel {
                 text: "Название";
             }
             Input {
+                init => {
+                    self.focus-field();
+                }
+                accepted => {
+                    root.save-person();
+                }
                 text <=> root.person-name;
                 placeholder: "Рабочий";
             }
@@ -1730,52 +2192,8 @@ export component AppWindow inherits Window {
             FieldLabel {
                 text: "Цвет";
             }
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-                for c[i] in Theme.pal-fg: Rectangle {
-                    width: 32px;
-                    height: 32px;
-                    border-radius: 16px;
-                    background: c;
-                    border-width: root.person-color == i ? 3px : 1px;
-                    border-color: root.person-color == i ? Theme.ink : Theme.line3;
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.person-color = i;
-                        }
-                    }
-                }
-            }
-        }
-        HorizontalLayout {
-            spacing: 10px;
-            if root.person-edit: Btn {
-                text: "Удалить";
-                icon: Icons.trash;
-                h: 44px;
-                clicked => {
-                    root.ask-delete-person();
-                }
-            }
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-            Btn {
-                text: "Отмена";
-                h: 44px;
-                clicked => {
-                    root.close-dialog();
-                }
-            }
-            Btn {
-                text: root.person-edit ? "Сохранить" : "Добавить";
-                primary: true;
-                h: 44px;
-                clicked => {
-                    root.save-person();
-                }
+            ColorPicker {
+                current <=> root.person-color;
             }
         }
     }
@@ -1787,12 +2205,30 @@ export component AppWindow inherits Window {
         subtitle: root.category-edit ? "Новое название и цвет сразу появятся везде." : "Например «Игры» или «Госсервисы». Категория есть во всех профилях.";
         error: root.dialog-error;
         card-width: 580px;
+        extra-text: root.category-edit ? "Удалить" : "";
+        extra-icon: Icons.trash;
+        ok-text: root.category-edit ? "Сохранить" : "Создать";
+        ok => {
+            root.save-category();
+        }
+        cancel => {
+            root.close-dialog();
+        }
+        extra => {
+            root.ask-delete-category();
+        }
         VerticalLayout {
             spacing: 6px;
             FieldLabel {
                 text: "Название";
             }
             Input {
+                init => {
+                    self.focus-field();
+                }
+                accepted => {
+                    root.save-category();
+                }
                 text <=> root.category-name;
                 placeholder: "Работа";
             }
@@ -1802,6 +2238,43 @@ export component AppWindow inherits Window {
             color: Theme.sec;
             font-size: 14px;
             wrap: word-wrap;
+        }
+        if root.category-edit && root.category-total > 1: VerticalLayout {
+            spacing: 8px;
+            FieldLabel {
+                text: "Место в списке";
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                IconBtn {
+                    icon: Icons.up;
+                    label: "Поднять в списке";
+                    enabled: root.category-place > 0;
+                    clicked => {
+                        root.category-place -= 1;
+                    }
+                }
+                IconBtn {
+                    icon: Icons.down;
+                    label: "Опустить в списке";
+                    enabled: root.category-place < root.category-total - 1;
+                    clicked => {
+                        root.category-place += 1;
+                    }
+                }
+                Text {
+                    text: "\{root.category-place + 1} из \{root.category-total}";
+                    color: Theme.ink;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: "Быстрее перетащить категорию мышью прямо в списке слева.";
+                color: Theme.dim;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
         }
         if !root.category-edit: VerticalLayout {
             spacing: 8px;
@@ -1830,52 +2303,8 @@ export component AppWindow inherits Window {
             FieldLabel {
                 text: "Цвет";
             }
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-                for c[i] in Theme.pal-fg: Rectangle {
-                    width: 32px;
-                    height: 32px;
-                    border-radius: 16px;
-                    background: c;
-                    border-width: root.category-color == i ? 3px : 1px;
-                    border-color: root.category-color == i ? Theme.ink : Theme.line3;
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.category-color = i;
-                        }
-                    }
-                }
-            }
-        }
-        HorizontalLayout {
-            spacing: 10px;
-            if root.category-edit: Btn {
-                text: "Удалить";
-                icon: Icons.trash;
-                h: 44px;
-                clicked => {
-                    root.ask-delete-category();
-                }
-            }
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-            Btn {
-                text: "Отмена";
-                h: 44px;
-                clicked => {
-                    root.close-dialog();
-                }
-            }
-            Btn {
-                text: root.category-edit ? "Сохранить" : "Создать";
-                primary: true;
-                h: 44px;
-                clicked => {
-                    root.save-category();
-                }
+            ColorPicker {
+                current <=> root.category-color;
             }
         }
     }
@@ -1884,47 +2313,64 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         title: root.shared-title;
-        subtitle: root.shared-info;
         error: root.dialog-error;
         card-width: 580px;
+        ok-text: root.shared-mode == 1 ? "Исправить" : "Сохранить";
+        ok => {
+            root.save-shared();
+        }
+        cancel => {
+            root.close-dialog();
+        }
+        if root.shared-versions.length > 0: Segmented {
+            items: ["Новый пароль", "Исправить опечатку"];
+            current <=> root.shared-mode;
+            picked(i) => {
+                root.shared-mode-changed();
+            }
+        }
+        Text {
+            text: root.shared-info;
+            color: Theme.sec;
+            wrap: word-wrap;
+        }
+        if root.shared-mode == 1 && root.shared-versions.length > 1: VerticalLayout {
+            spacing: 6px;
+            FieldLabel {
+                text: "Какую версию исправить";
+            }
+            ComboBox {
+                model: root.shared-versions;
+                current-index <=> root.shared-version-index;
+                selected(v) => {
+                    root.shared-mode-changed();
+                }
+            }
+        }
         VerticalLayout {
             spacing: 6px;
             FieldLabel {
-                text: "Новый пароль";
+                text: root.shared-mode == 1 ? "Пароль" : "Новый пароль";
             }
             HorizontalLayout {
                 spacing: 8px;
                 Input {
+                    init => {
+                        self.focus-field();
+                    }
+                    accepted => {
+                        root.save-shared();
+                    }
                     text <=> root.shared-password;
                     horizontal-stretch: 1;
                     font-size: 16px;
                 }
-                Btn {
+                if root.shared-mode == 0: Btn {
                     text: "Сгенерировать";
                     icon: Icons.dice;
-                    h: 34px;
                     clicked => {
                         root.generate-shared-password();
                     }
-                }
-            }
-        }
-        HorizontalLayout {
-            spacing: 10px;
-            alignment: end;
-            Btn {
-                text: "Отмена";
-                h: 44px;
-                clicked => {
-                    root.close-dialog();
-                }
-            }
-            Btn {
-                text: "Сохранить";
-                primary: true;
-                h: 44px;
-                clicked => {
-                    root.save-shared();
                 }
             }
         }
@@ -1933,81 +2379,61 @@ export component AppWindow inherits Window {
     if root.dialog == 5: DialogShell {
         width: root.width;
         height: root.height;
-        title: "Резервные коды";
+        title: "Резервные коды: " + root.codes-owner;
+        esc-closes: false;
         subtitle: "Вставь коды, которые выдал сайт: каждый с новой строки или через запятую. Новый список заменит старый.";
         error: root.dialog-error;
         card-width: 560px;
-        TextEdit {
-            text <=> root.codes-text;
-            height: 200px;
-            font-size: 16px;
+        ok => {
+            root.save-codes();
         }
-        HorizontalLayout {
-            spacing: 10px;
-            alignment: end;
-            Btn {
-                text: "Отмена";
-                h: 44px;
-                clicked => {
-                    root.close-dialog();
-                }
+        cancel => {
+            root.close-dialog();
+        }
+        Memo {
+            init => {
+                self.focus-field();
             }
-            Btn {
-                text: "Сохранить";
-                primary: true;
-                h: 44px;
-                clicked => {
-                    root.save-codes();
-                }
-            }
+            text <=> root.codes-text;
+            font-size: 16px;
+            min-text: 160px;
+            max-text: 320px;
         }
     }
 
     if root.dialog == 6: DialogShell {
         width: root.width;
         height: root.height;
-        title: "Ключ для кодов из приложения";
+        title: "Ключ для кодов: " + root.codes-owner;
         subtitle: "Когда включаешь вход с кодом на сайте, он показывает QR-код и рядом ключ текстом. Вставь сюда этот ключ или ссылку otpauth://. Коды будут те же, что в телефоне.";
         error: root.dialog-error;
         card-width: 580px;
+        extra-text: root.totp-exists ? "Удалить ключ" : "";
+        extra-icon: Icons.trash;
+        ok => {
+            root.save-totp();
+        }
+        cancel => {
+            root.close-dialog();
+        }
+        extra => {
+            root.remove-totp();
+        }
         VerticalLayout {
             spacing: 6px;
             FieldLabel {
                 text: "Ключ";
             }
             Input {
+                init => {
+                    self.focus-field();
+                }
+                accepted => {
+                    root.save-totp();
+                }
                 text <=> root.totp-input;
                 placeholder: "JBSW Y3DP EHPK 3PXP";
                 font-size: 16px;
-            }
-        }
-        HorizontalLayout {
-            spacing: 10px;
-            if root.totp-exists: Btn {
-                text: "Удалить ключ";
-                icon: Icons.trash;
-                h: 44px;
-                clicked => {
-                    root.remove-totp();
-                }
-            }
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-            Btn {
-                text: "Отмена";
-                h: 44px;
-                clicked => {
-                    root.close-dialog();
-                }
-            }
-            Btn {
-                text: "Сохранить";
-                primary: true;
-                h: 44px;
-                clicked => {
-                    root.save-totp();
-                }
             }
         }
     }
@@ -2017,26 +2443,16 @@ export component AppWindow inherits Window {
         height: root.height;
         title: root.confirm-title;
         subtitle: root.confirm-text;
+        field-first: false;
         card-width: 520px;
-        HorizontalLayout {
-            spacing: 10px;
-            alignment: end;
-            Btn {
-                text: "Отмена";
-                h: 44px;
-                clicked => {
-                    root.close-dialog();
-                }
-            }
-            Btn {
-                text: root.confirm-button;
-                warn: true;
-                icon: Icons.trash;
-                h: 44px;
-                clicked => {
-                    root.confirm-yes();
-                }
-            }
+        ok-text: root.confirm-button;
+        ok-icon: Icons.trash;
+        ok-warn: true;
+        ok => {
+            root.confirm-yes();
+        }
+        cancel => {
+            root.close-dialog();
         }
     }
 
@@ -2047,7 +2463,37 @@ export component AppWindow inherits Window {
         subtitle: LockData.encrypted
             ? "База и копии зашифрованы: XChaCha20-Poly1305, ключ получается из мастер-пароля через Argon2id."
             : "Шифрование выключено: база хранится открытым файлом data\\база.json.";
+        error: LockData.sec-busy ? "" : LockData.sec-error;
         card-width: 560px;
+        cancel-text: "Закрыть";
+        extra-text: LockData.encrypted && LockData.sec-tab == 1 && LockData.pin-set ? "Убрать PIN" : "";
+        ok-text: LockData.sec-busy ? "Проверка…"
+            : !LockData.encrypted ? "Включить шифрование"
+            : LockData.sec-tab == 0 ? "Сменить пароль"
+            : LockData.sec-tab == 1 ? (LockData.pin-set ? "Заменить PIN" : "Задать PIN")
+            : "Отключить шифрование";
+        ok-icon: !LockData.encrypted ? Icons.lock : "";
+        ok-warn: LockData.encrypted && LockData.sec-tab == 2;
+        cancel => {
+            root.close-dialog();
+        }
+        extra => {
+            LockData.clear-pin();
+        }
+        ok => {
+            if (LockData.sec-busy) {
+                return;
+            }
+            if (!LockData.encrypted) {
+                LockData.enable-encryption();
+            } else if (LockData.sec-tab == 0) {
+                LockData.change-password();
+            } else if (LockData.sec-tab == 1) {
+                LockData.set-pin();
+            } else {
+                LockData.disable-encryption();
+            }
+        }
 
         if LockData.encrypted: Segmented {
             items: ["Пароль", "PIN", "Отключение"];
@@ -2066,6 +2512,9 @@ export component AppWindow inherits Window {
                 wrap: word-wrap;
             }
             Field {
+                init => {
+                    self.focus-field();
+                }
                 label: "Мастер-пароль";
                 placeholder: "Не короче 8 символов";
                 text <=> LockData.sec-new;
@@ -2082,6 +2531,9 @@ export component AppWindow inherits Window {
         if LockData.encrypted && LockData.sec-tab == 0: VerticalLayout {
             spacing: 14px;
             Field {
+                init => {
+                    self.focus-field();
+                }
                 label: "Текущий мастер-пароль";
                 text <=> LockData.sec-current;
             }
@@ -2114,6 +2566,9 @@ export component AppWindow inherits Window {
                 wrap: word-wrap;
             }
             Field {
+                init => {
+                    self.focus-field();
+                }
                 label: "Текущий мастер-пароль";
                 text <=> LockData.sec-current;
             }
@@ -2136,66 +2591,13 @@ export component AppWindow inherits Window {
                 wrap: word-wrap;
             }
             Field {
+                init => {
+                    self.focus-field();
+                }
                 label: "Текущий мастер-пароль";
                 text <=> LockData.sec-current;
                 accepted => {
                     LockData.disable-encryption();
-                }
-            }
-        }
-
-        if LockData.sec-error != "" && !LockData.sec-busy: Text {
-            text: LockData.sec-error;
-            color: Theme.danger;
-            font-size: 14px;
-            wrap: word-wrap;
-        }
-
-        HorizontalLayout {
-            spacing: 10px;
-            Btn {
-                text: "Закрыть";
-                h: 44px;
-                horizontal-stretch: 0;
-                clicked => {
-                    root.close-dialog();
-                }
-            }
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-            if LockData.encrypted && LockData.sec-tab == 1 && LockData.pin-set: Btn {
-                text: "Убрать PIN";
-                h: 44px;
-                horizontal-stretch: 0;
-                clicked => {
-                    LockData.clear-pin();
-                }
-            }
-            Btn {
-                text: LockData.sec-busy ? "Проверка…"
-                    : !LockData.encrypted ? "Включить шифрование"
-                    : LockData.sec-tab == 0 ? "Сменить пароль"
-                    : LockData.sec-tab == 1 ? (LockData.pin-set ? "Заменить PIN" : "Задать PIN")
-                    : "Отключить шифрование";
-                icon: !LockData.encrypted ? Icons.lock : "";
-                primary: !(LockData.encrypted && LockData.sec-tab == 2);
-                warn: LockData.encrypted && LockData.sec-tab == 2;
-                h: 44px;
-                horizontal-stretch: 0;
-                clicked => {
-                    if (LockData.sec-busy) {
-                        return;
-                    }
-                    if (!LockData.encrypted) {
-                        LockData.enable-encryption();
-                    } else if (LockData.sec-tab == 0) {
-                        LockData.change-password();
-                    } else if (LockData.sec-tab == 1) {
-                        LockData.set-pin();
-                    } else {
-                        LockData.disable-encryption();
-                    }
                 }
             }
         }

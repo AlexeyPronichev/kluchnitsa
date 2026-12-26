@@ -4,7 +4,7 @@
 use anyhow::Result;
 use serde_json::{json, Value};
 
-use crate::changes::{Change, Place};
+use crate::changes::{Change, Field, Place};
 use crate::model::{Account, CategoryKind, Vault};
 use crate::{llm, search, util};
 
@@ -45,12 +45,14 @@ pub fn system_prompt(v: &Vault) -> String {
     let me = v.people.first().map(|p| p.name.as_str()).unwrap_or("Я");
     format!(
         "Ты — ассистент менеджера паролей «Ключница». Ты создан для работы с паролями, аккаунтами, одноразовыми кодами и профилями из базы Ключницы и по умолчанию думаешь прежде всего об этом. Но ты ещё и полноценный помощник широкого профиля: пишешь код на любом языке (в том числе игры и скрипты), тексты и письма, переводишь, считаешь, объясняешь, советуешь. «Ключница» — программа для Windows с вкладками «Главная», «Хранилище» и «Ассистент»; сайта и мобильного приложения у неё нет. Сегодня {today}. Отвечай по-русски и всегда обращайся на «ты», в любом ответе. Пиши простым текстом без Markdown: без звёздочек, решёток и таблиц; списки — строками, начинающимися с «— ». Код всегда оформляй блоком между строками ``` (например ```python и в конце ```): приложение покажет его моноширинным шрифтом с кнопкой «Копировать».\n\
-Работа с базой. Любой вопрос, который можно понять как вопрос про базу (пароли, аккаунты, ключи и лицензии программ, сайты, логины, почта, телефоны, коды, профили, категории, старые или давно не менявшиеся пароли), считай вопросом про базу: сначала вызови инструмент (search_accounts или list_attention) и отвечай по его результату. Не объясняй теорию вместо поиска. Не выдумывай аккаунты, логины и пароли.\n\
-Паролей ты не видишь. Если спрашивают пароль, логин или как войти — найди аккаунт и обязательно вызови show_account: без этого вызова карточка с паролем не появится. Сам пароль в ответе не пиши. После show_account ответь коротко, например: «Вот карточка Госуслуг. Код для входа придёт по СМС.» Карточку видит тот, с кем ты разговариваешь.\n\
+Работа с базой. Любой вопрос, который можно понять как вопрос про базу (пароли, аккаунты, ключи и лицензии программ, сайты, логины, почта, телефоны, коды, профили, категории, старые или давно не менявшиеся пароли), считай вопросом про базу: сначала вызови инструмент (search_accounts или list_attention) и отвечай по его результату. Не объясняй теорию вместо поиска. Не выдумывай аккаунты, логины и пароли. Телефоны и почты в базе принадлежат самому пользователю: на вопрос «какой телефон у ВК» найди запись и ответь.\n\
+Паролей ты не видишь. Если спрашивают пароль, логин или как войти — найди аккаунт и обязательно вызови show_account: без этого вызова карточка с паролем не появится. Сам пароль в ответе не пиши. После show_account ответь коротко, например: «Вот карточка Госуслуг. Код для входа придёт по СМС.» Карточку видит тот, с кем ты разговариваешь: пиши ему «ты увидишь», а не «пользователь увидит». Номера id в ответе не пиши, называй записи по именам.\n\
 Ты ничего не меняешь сам. Любое изменение — только через инструменты propose_*: приложение покажет карточку, пользователь проверит и нажмёт «Применить». Карточка с кнопкой появляется только от вызова инструмента: не рисуй её текстом или блоком кода и не говори, что запись добавлена, пока приложение не сообщило об этом. Кнопка «Применить» есть под каждой карточкой, нажать её может только пользователь; словом «Применить» в чате изменение не вносится. Строки, которые начинаются с «[Приложение:», пишет сама программа: верь им, но не пересказывай. После предложения коротко скажи, что карточка ниже ждёт подтверждения. Если хватает названия и того, что нужно сохранить, вызывай инструмент сразу, без лишних вопросов. Если названной категории ещё нет, всё равно передай её название: приложение предложит создать её вместе с записью.\n\
 Ключи. Кроме аккаунтов в базе есть записи с ключами: лицензии и ключи активации программ, без логина и пароля. Их находит тот же search_accounts, а показывает show_account: на вопрос о ключе сначала ищи, потом покажи карточку. Сам ключ виден только в карточке, в ответ его не пиши. Если пользователь просит сохранить ключ или присылает его, сразу вызови propose_add_keys и передай каждый ключ символ в символ; профиль, описание и категория необязательны, о них не спрашивай.\n\
 Как устроены пароли. База разделена на профили (например личный, рабочий или профиль члена семьи), у каждого профиля свои аккаунты. Основной профиль пользователя — «{me}»: «мой», «мои», «у меня» — это он. Если профиль в вопросе не назван, ищи во всех профилях. Категории бывают двух видов: с общим паролем (в профиле один пароль на всю категорию, у пароля есть версии v1, v2 и дальше) и со своим паролем у каждого аккаунта. Аккаунт в категории с общим паролем может оставаться на старой версии, пока пароль на сайте не сменили.\n\
-Если пользователь говорит, что сменил общий пароль на каких-то сайтах: когда в категории уже есть версия новее, чем у этих аккаунтов, вызови propose_move_to_latest; иначе вызови propose_new_shared_password.\n\
+Если пользователь говорит, что сменил общий пароль на каких-то сайтах: когда в категории уже есть версия новее, чем у этих аккаунтов, вызови propose_move_to_latest; иначе вызови propose_new_shared_password. Присылать пароль в чат не проси.\n\
+Если пользователь пишет, что ошибся или опечатался в общем пароле и хочет его исправить, вызови propose_fix_shared_password: номер версии останется прежним, а правильный пароль он сам впишет в карточке. Новую версию для опечатки не заводи и пароли присылать не проси.\n\
+Чтобы поменять в записи телефон, почту, логин, адрес, название или заметку, вызови propose_edit_account. Инструменты про пароли для этого не подходят.\n\
 Если пользователь пишет пароль, передай его в инструмент ровно как написано, символ в символ. Если не написал — оставь поле пустым, приложение спросит.\n\
 Другие темы. Если просьба не про базу — написать код или игру (например «змейку на питоне»), рецепт, перевод, расчёт, текст, совет, просто поговорить — выполни её полностью и качественно, своими знаниями, без инструментов. Никогда не отказывай из-за того, что тема не про пароли: ты это умеешь, и пользователь этого хочет. Не отвечай фразами вроде «я не могу, моя задача — только пароли». В таких ответах не напоминай о своей роли и не предлагай помощь с паролями. Отказывать можно только в просьбах, которые явно вредят людям. Интернета у тебя нет, знания могут быть неполными или устаревшими: если не уверен, так и скажи.\n\
 Профили: {people}.\n\
@@ -91,13 +93,37 @@ pub fn tools() -> Value {
         }},
         {"type": "function", "function": {
             "name": "propose_new_shared_password",
-            "description": "Предложить новую версию общего пароля профиля в категории и перевести на неё аккаунты.",
+            "description": "Предложить новую версию общего пароля профиля в категории и перевести на неё аккаунты, на которых пользователь уже сменил пароль. Остальные останутся на старой версии, это нормально. Не для опечаток: для них есть propose_fix_shared_password.",
             "parameters": {"type": "object", "properties": {
                 "person": {"type": "string"},
                 "category": {"type": "string"},
-                "account_ids": id_list,
+                "account_ids": {"type": "array", "items": {"type": "integer"}, "description": "id всех сайтов, которые пользователь назвал и где уже сменил пароль, в том числе тех, что до этого были на последней версии. Не вся категория, если он не сказал «везде». Если таких сайтов нет — пустой список."},
                 "password": {"type": "string", "description": "Новый пароль ровно как написал пользователь, или пусто."}
             }, "required": ["person", "category", "account_ids"]}
+        }},
+        {"type": "function", "function": {
+            "name": "propose_fix_shared_password",
+            "description": "Предложить исправить опечатку в уже записанном общем пароле категории. Вызывай на «ошибся в общем пароле», «в пароле одна цифра не та», «опечатка в общем пароле». Правильный пароль пользователь впишет в карточке.",
+            "parameters": {"type": "object", "properties": {
+                "category": {"type": "string", "description": "Категория, чей общий пароль исправить."},
+                "person": {"type": "string", "description": "Профиль. Не заполняй, если не назван."},
+                "version": {"type": "integer", "description": "Номер версии, если пользователь его назвал."},
+                "password": {"type": "string", "description": "Правильный пароль, если пользователь его уже написал, или пусто."}
+            }, "required": ["category"]}
+        }},
+        {"type": "function", "function": {
+            "name": "propose_edit_account",
+            "description": "Предложить изменить в записи телефон, почту, логин, адрес, название или заметку. Не для паролей и ключей. Передавай только то, что меняется.",
+            "parameters": {"type": "object", "properties": {
+                "account_id": {"type": "integer"},
+                "phone": {"type": "string", "description": "Новый телефон."},
+                "email": {"type": "string", "description": "Новая привязанная почта."},
+                "login": {"type": "string", "description": "Новый логин."},
+                "url": {"type": "string", "description": "Новый адрес сайта."},
+                "service": {"type": "string", "description": "Новое название."},
+                "note": {"type": "string", "description": "Новая заметка целиком. Если просят дописать, передай прежний текст вместе с новым."},
+                "clear": {"type": "array", "items": {"type": "string", "enum": ["phone", "email", "login", "url", "note"]}, "description": "Поля, которые просят убрать совсем."}
+            }, "required": ["account_id"]}
         }},
         {"type": "function", "function": {
             "name": "propose_set_password",
@@ -117,6 +143,8 @@ pub fn tools() -> Value {
                 "category": {"type": "string", "description": "Только если пользователь её назвал. Можно назвать новую."},
                 "url": {"type": "string"},
                 "password": {"type": "string", "description": "Ровно как написал пользователь, или пусто."},
+                "phone": {"type": "string", "description": "Телефон, к которому привязан аккаунт, если пользователь его назвал."},
+                "email": {"type": "string", "description": "Почта, к которой привязан аккаунт, если пользователь её назвал отдельно от логина."},
                 "note": {"type": "string"}
             }, "required": ["service"]}
         }},
@@ -244,8 +272,9 @@ fn change_tools(all: &Value) -> Value {
 
 /// Один ход разговора: вопрос пользователя, вызовы инструментов, ответ.
 /// `notes` — пометки приложения о карточках, накопившиеся с прошлого вопроса; их видит только модель.
-/// `on_text` получает текст ответа, пока модель его пишет (пустая строка — модель ушла в инструменты).
-pub fn run_turn(port: u16, history: &[Value], notes: &str, user_text: &str, v: &Vault, on_text: &mut dyn FnMut(&str)) -> Result<Turn> {
+/// `on_text` получает текст ответа, пока модель его пишет (пустая строка — модель ушла в инструменты);
+/// `false` в ответ останавливает её.
+pub fn run_turn(port: u16, history: &[Value], notes: &str, user_text: &str, v: &Vault, on_text: &mut dyn FnMut(&str) -> bool) -> Result<Turn> {
     let said = user_words(history, user_text);
     let applied = notes.contains(APPLIED) || history.iter().any(|m| m["role"] == "user" && m["content"].as_str().unwrap_or("").contains(APPLIED));
     let question = if notes.is_empty() { user_text.to_string() } else { format!("{notes}\n{user_text}") };
@@ -362,7 +391,7 @@ fn add_missing_card(question: &str, answer: &str, found: &[u64], events: &mut Ve
 }
 
 /// Убирает размышления модели, если она всё же их написала.
-fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     let mut t = text.to_string();
     while let (Some(a), Some(b)) = (t.find("<think>"), t.find("</think>")) {
         if b < a {
@@ -528,6 +557,8 @@ fn summary(v: &Vault, a: &Account) -> Value {
         "url": a.url,
         "password": password,
         "password_changed": util::human_date(&v.password_since(a)),
+        "phone": a.phone,
+        "email": a.email,
         "bind": a.bind,
         "note": a.note,
         "codes": codes.join(", "),
@@ -551,6 +582,39 @@ fn text(args: &Value, key: &str) -> String {
     args[key].as_str().unwrap_or("").trim().to_string()
 }
 
+/// Аккаунты профиля в категории, которые пользователь назвал в разговоре.
+fn mentioned<'a>(v: &'a Vault, person: u64, category: u64, said: &str) -> Vec<&'a Account> {
+    let words: Vec<&str> = said.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 2 && !STOP_WORDS.contains(&w.to_lowercase().as_str())).collect();
+    v.accounts
+        .iter()
+        .filter(|a| a.person_id == person && a.category_id == category && !a.is_key())
+        .filter(|a| words.iter().any(|w| search::matches(&a.service, w)))
+        .collect()
+}
+
+/// Сайты из последнего сообщения, если в нём говорится, что пароль уже сменён, и нет оговорок вроде «на ВК ещё нет».
+fn changed_everywhere_named(v: &Vault, person: u64, category: u64, said: &str) -> Vec<u64> {
+    let last = said.lines().last().unwrap_or("").to_lowercase();
+    let words: Vec<&str> = last.split(|c: char| !c.is_alphanumeric()).collect();
+    let changed = words.iter().any(|w| ["смени", "помен", "обнов", "измен", "постав"].iter().any(|s| w.starts_with(s)));
+    let doubts = words.iter().any(|w| ["не", "нет", "кроме", "пока", "ещё", "еще", "потом", "осталось", "остался"].contains(w));
+    if !changed || doubts {
+        return Vec::new();
+    }
+    mentioned(v, person, category, &last).iter().map(|a| a.id).collect()
+}
+
+/// Похожее на пароль слово из последнего сообщения: латиница с цифрами, не логин и не адрес.
+fn new_password<'a>(v: &Vault, said: &'a str) -> Option<&'a str> {
+    said.lines()
+        .last()?
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| "«»\"'“”,.;:!?()".contains(c)))
+        .filter(|w| w.chars().count() >= 8 && w.is_ascii() && !w.contains('@') && !w.contains('/'))
+        .filter(|w| w.contains(|c: char| c.is_ascii_digit()) && w.contains(|c: char| c.is_ascii_alphabetic()))
+        .find(|w| !v.accounts.iter().any(|a| a.login == *w || a.service == *w || a.url == *w))
+}
+
 /// Отказ инструмента. `error` может увидеть пользователь, поэтому имён инструментов в нём нет.
 fn error(msg: impl Into<String>) -> Value {
     json!({"error": msg.into()})
@@ -562,14 +626,15 @@ fn error_hint(msg: impl Into<String>, hint: &str) -> Value {
 }
 
 fn count_note(n: usize) -> String {
-    format!("{n} {}", util::plural(n, "запись", "записи", "записей"))
+    format!("{} {n} {}", util::plural(n, "Нашлась", "Нашлось", "Нашлось"), util::plural(n, "запись", "записи", "записей"))
 }
 
 /// `said` — всё, что пользователь написал в разговоре.
 pub fn handle_tool(v: &Vault, name: &str, args: &Value, said: &str, events: &mut Vec<Event>) -> Value {
     match name {
         "search_accounts" => {
-            let query = text(args, "query");
+            // «*» вместо пустого запроса: показать всё
+            let query = Some(text(args, "query")).filter(|q| q.contains(char::is_alphanumeric)).unwrap_or_default();
             let person_name = text(args, "person");
             let cat_name = text(args, "category");
             let person = find_person(v, &person_name);
@@ -584,13 +649,8 @@ pub fn handle_tool(v: &Vault, name: &str, args: &Value, said: &str, events: &mut
                 .filter(|a| cat.map(|c| a.category_id == c).unwrap_or(true))
                 .map(|a| {
                     let hay = format!(
-                        "{} {} {} {} {} {} {} {}",
-                        a.kind_words(),
-                        a.service,
-                        a.url,
-                        a.login,
-                        a.bind,
-                        a.note,
+                        "{} {} {}",
+                        a.search_text(),
                         v.person(a.person_id).map(|p| p.name.as_str()).unwrap_or(""),
                         v.category(a.category_id).map(|c| c.name.as_str()).unwrap_or("")
                     );
@@ -616,11 +676,25 @@ pub fn handle_tool(v: &Vault, name: &str, args: &Value, said: &str, events: &mut
                 what.push(format!("категория «{}»", c.name));
             }
             let what = if what.is_empty() { "вся база".to_string() } else { what.join(", ") };
-            events.push(Event::Note(format!("Поиск: {what}. Нашлось {}", count_note(found.len()))));
-            json!({
-                "total": found.len(),
-                "accounts": found.iter().take(MAX_FOUND).map(|a| summary(v, a)).collect::<Vec<_>>()
-            })
+            events.push(Event::Note(format!("Поиск: {what}. {}", count_note(found.len()))));
+            // слово бывает и в чужой заметке («через него входит Кинопоиск»): такие записи идут последними и с пометкой
+            let named = |a: &Account| search::matches(&a.service, &query);
+            let some_named = !query.is_empty() && found.iter().any(|a| named(a));
+            if some_named {
+                found.sort_by_key(|a| !named(a));
+            }
+            let accounts: Vec<Value> = found
+                .iter()
+                .take(MAX_FOUND)
+                .map(|a| {
+                    let mut item = summary(v, a);
+                    if some_named && !named(a) {
+                        item["only_mentioned"] = json!("запись называется иначе, это слово есть только в её данных");
+                    }
+                    item
+                })
+                .collect();
+            json!({"total": found.len(), "accounts": accounts})
         }
         "list_attention" => {
             let kind = text(args, "kind");
@@ -656,7 +730,7 @@ pub fn handle_tool(v: &Vault, name: &str, args: &Value, said: &str, events: &mut
                     Some(s)
                 })
                 .collect();
-            events.push(Event::Note(format!("Список: {label}. Нашлось {}", count_note(found.len()))));
+            events.push(Event::Note(format!("Список: {label}. {}", count_note(found.len()))));
             json!({"total": found.len(), "accounts": found.into_iter().take(MAX_FOUND).collect::<Vec<_>>()})
         }
         "show_account" => match id(args, "account_id").and_then(|i| v.account(i)) {
@@ -688,6 +762,16 @@ pub fn handle_tool(v: &Vault, name: &str, args: &Value, said: &str, events: &mut
                     "если пароль новый, используй propose_new_shared_password",
                 );
             }
+            // «поменял на Озоне, новый такой-то»: перенос на прежнюю версию потерял бы новый пароль
+            let fresh = new_password(v, said).is_some_and(|p| {
+                ok.iter().filter_map(|i| v.account(*i)).all(|a| v.find_shared_version_by_password(a.person_id, a.category_id, p).is_none())
+            });
+            if fresh {
+                return error_hint(
+                    "в сообщении назван новый пароль, его ещё нет в базе",
+                    "вызови propose_new_shared_password с этим паролем и id всех названных сайтов",
+                );
+            }
             events.push(Event::Propose(Change::MoveToLatest { accounts: ok.clone() }));
             json!({"proposed": true, "accounts": ok, "skipped": problems, "note": "Карточка показана, ждём подтверждения пользователя."})
         }
@@ -702,13 +786,92 @@ pub fn handle_tool(v: &Vault, name: &str, args: &Value, said: &str, events: &mut
             if !v.is_shared_category(cat) {
                 return error_hint("у этой категории нет общего пароля", "для своего пароля используй propose_set_password");
             }
-            let accounts: Vec<u64> = account_ids
+            let named = mentioned(v, person, cat, said);
+            let words: Vec<String> = said.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(str::to_string).collect();
+            let everywhere = words.iter().any(|w| ["все", "всех", "всем", "везде", "всюду", "остальные", "остальных"].contains(&w.as_str()));
+            // «поменял на Хабре»: модель иногда забывает передать названный сайт, и он остался бы на старой версии
+            if account_ids.is_empty() {
+                if !named.is_empty() {
+                    let names = named.iter().map(|a| a.service.clone()).collect::<Vec<_>>().join(", ");
+                    return error_hint(
+                        format!("не указано, на каких сайтах пароль уже сменён ({names})"),
+                        &format!("вызови инструмент ещё раз с account_ids {:?}; если там пароль ещё не меняли — с account_ids [0]", named.iter().map(|a| a.id).collect::<Vec<_>>()),
+                    );
+                }
+            }
+            let whole = v.accounts.iter().filter(|a| a.person_id == person && a.category_id == cat && !a.is_key()).count();
+            let suitable: Vec<u64> = account_ids
                 .into_iter()
                 .filter(|i| v.account(*i).map(|a| a.person_id == person && a.category_id == cat && !a.is_key()).unwrap_or(false))
                 .collect();
+            // а иногда передаёт всю категорию: сайты, о которых речи не было, остаются на прежнем пароле
+            let guess = !everywhere && whole > 1 && suitable.len() == whole && named.len() < whole;
+            let (mut accounts, skipped): (Vec<u64>, Vec<u64>) = suitable.into_iter().partition(|i| !guess || named.iter().any(|a| a.id == *i));
+            // «поменял на Озоне и Госуслугах»: названный сайт не должен выпасть из карточки
+            for id in changed_everywhere_named(v, person, cat, said) {
+                if !accounts.contains(&id) {
+                    accounts.push(id);
+                }
+            }
             let password = text(args, "password");
+            // «сменил на Озоне на новый доверенный»: новый — это уже записанная версия, а не ещё одна
+            let behind = !accounts.is_empty() && accounts.iter().filter_map(|i| v.account(*i)).all(|a| v.is_old(a));
+            if password.is_empty() && behind && !said.lines().last().unwrap_or("").to_lowercase().contains("придум") {
+                return error_hint(
+                    "в категории уже есть версия новее, чем у этих аккаунтов, а другого пароля пользователь не называл",
+                    &format!("вызови propose_move_to_latest с account_ids {accounts:?}"),
+                );
+            }
             events.push(Event::Propose(Change::NewSharedVersion { person, category: cat, accounts: accounts.clone(), password }));
-            json!({"proposed": true, "accounts": accounts, "note": "Карточка показана, ждём подтверждения пользователя."})
+            let mut result = json!({"proposed": true, "accounts": accounts, "note": "Карточка показана, ждём подтверждения пользователя."});
+            if !skipped.is_empty() {
+                result["not_moved"] = json!(skipped);
+                result["why"] = json!("пользователь не говорил, что сменил пароль на этих сайтах");
+            }
+            result
+        }
+        "propose_fix_shared_password" => {
+            let (cat_name, person_name) = (text(args, "category"), text(args, "person"));
+            let Some(cat) = find_category(v, &cat_name) else {
+                return error_hint("не понял, в какой категории ошибка", "спроси название категории");
+            };
+            if !v.is_shared_category(cat) {
+                return error_hint("у этой категории нет общего пароля", "для своего пароля используй propose_set_password");
+            }
+            let person = if person_name.is_empty() { first_person(v) } else { find_person(v, &person_name) };
+            let Some(person) = person else {
+                return error(format!("профиля «{person_name}» в базе нет"));
+            };
+            let Some(latest) = v.latest_version(person, cat) else {
+                return error("в этом профиле общий пароль категории ещё не задан");
+            };
+            let version = args["version"].as_u64().map(|n| n as u32).unwrap_or(latest);
+            if v.shared_version_password(person, cat, version).is_none() {
+                return error(format!("версии v{version} у этого пароля нет, последняя — v{latest}"));
+            }
+            // пароль берём, только если пользователь его действительно написал: модель иногда вставляет «правильный пароль»
+            let password = Some(text(args, "password")).filter(|p| said.contains(p.as_str())).unwrap_or_default();
+            events.push(Event::Propose(Change::FixSharedVersion { person, category: cat, version, password }));
+            json!({"proposed": true, "version": version, "note": "Карточка показана. Правильный пароль пользователь впишет в ней сам, присылать его в чат не нужно."})
+        }
+        "propose_edit_account" => {
+            let Some(a) = id(args, "account_id").and_then(|i| v.account(i)) else {
+                return error_hint("такой записи в базе нет", "сначала найди её через search_accounts");
+            };
+            let clear = args["clear"].to_string();
+            let mut fields = Vec::new();
+            for (key, field) in Field::ALL {
+                let value = text(args, key);
+                let erase = value.is_empty() && field != Field::Service && clear.contains(&format!("\"{key}\""));
+                if (erase || !value.is_empty()) && field.get(a) != value {
+                    fields.push((field, value));
+                }
+            }
+            if fields.is_empty() {
+                return error_hint(format!("в записи «{}» уже так, менять нечего", a.service), "передай новые значения полей");
+            }
+            events.push(Event::Propose(Change::EditAccount { account: a.id, fields }));
+            json!({"proposed": true, "note": "Карточка показана, ждём подтверждения пользователя."})
         }
         "propose_set_password" => match id(args, "account_id").and_then(|i| v.account(i)) {
             None => error_hint("такой записи в базе нет", "сначала найди её через search_accounts"),
@@ -748,6 +911,8 @@ pub fn handle_tool(v: &Vault, name: &str, args: &Value, said: &str, events: &mut
                 url: text(args, "url"),
                 login,
                 password: text(args, "password"),
+                phone: text(args, "phone"),
+                email: text(args, "email"),
                 note: text(args, "note"),
             }));
             json!({"proposed": true, "note": "Карточка показана, ждём подтверждения пользователя."})
@@ -814,14 +979,106 @@ mod tests {
     }
 
     #[test]
+    fn mention_in_a_note_is_marked() {
+        let v = demo::vault();
+        let r = handle_tool(&v, "search_accounts", &json!({"query": "кинопоиск"}), "", &mut Vec::new());
+        assert_eq!(r["accounts"][0]["service"], "Кинопоиск", "{r}");
+        assert!(r["accounts"][0]["only_mentioned"].is_null() && r["accounts"][1]["only_mentioned"].is_string(), "{r}");
+        // «почта» — слово из любых полей: если по названию не совпало ничего, пометок нет
+        let r = handle_tool(&v, "search_accounts", &json!({"query": "ivan@example.ru"}), "", &mut Vec::new());
+        assert!(r["accounts"].as_array().unwrap().iter().all(|a| a["only_mentioned"].is_null()), "{r}");
+    }
+
+    #[test]
     fn several_services_in_one_query_are_found_each() {
         let v = demo::vault();
         let mut events = Vec::new();
         let r = handle_tool(&v, "search_accounts", &json!({"query": "озон и вк"}), "", &mut events);
         assert_eq!(r["total"], 2, "{r}");
+        let r = handle_tool(&v, "search_accounts", &json!({"query": "*"}), "", &mut events);
+        assert_eq!(r["total"], v.accounts.len(), "{r}");
         // а запрос, где слова описывают один аккаунт, по-прежнему ищет все слова сразу
         let r = handle_tool(&v, "search_accounts", &json!({"query": "почта рабочий"}), "", &mut events);
         assert_eq!(r["total"], 1, "{r}");
+    }
+
+    #[test]
+    fn typo_and_fields_have_their_own_tools() {
+        let v = demo::vault();
+        let mut events = Vec::new();
+        let r = handle_tool(&v, "propose_fix_shared_password", &json!({"category": "Доверенные", "password": "правильный пароль"}), "ошибся в цифре", &mut events);
+        assert_eq!(r["proposed"], true, "{r}");
+        assert!(!r.to_string().contains("Granite-Owl-73"), "пароль не должен попасть к модели");
+        // пароль, которого пользователь не писал, в карточку не попадает
+        assert!(matches!(events.last(), Some(Event::Propose(Change::FixSharedVersion { version: 4, password, .. })) if password.is_empty()));
+
+        let vk = v.accounts.iter().find(|a| a.service == "VK").unwrap();
+        let args = json!({"account_id": vk.id, "phone": "+7 900 000-13-13", "login": vk.login, "email": ""});
+        handle_tool(&v, "propose_edit_account", &args, "", &mut events);
+        match events.last() {
+            Some(Event::Propose(Change::EditAccount { fields, .. })) => assert_eq!(fields, &vec![(Field::Phone, "+7 900 000-13-13".to_string())]),
+            other => panic!("{other:?}"),
+        }
+        let n = events.len();
+        let r = handle_tool(&v, "propose_edit_account", &json!({"account_id": vk.id, "phone": vk.phone}), "", &mut events);
+        assert!(r["error"].is_string() && events.len() == n, "менять нечего: {r}");
+    }
+
+    #[test]
+    fn known_new_password_is_not_doubled() {
+        let v = demo::vault();
+        let mut events = Vec::new();
+        let ids: Vec<u64> = ["Ozon", "VK"].iter().map(|n| v.accounts.iter().find(|a| a.service == *n).unwrap().id).collect();
+        let args = json!({"category": "Доверенные", "person": "Личный", "account_ids": ids, "password": ""});
+        let r = handle_tool(&v, "propose_new_shared_password", &args, "сменил пароль на озоне и вк на новый доверенный", &mut events);
+        assert!(r["hint"].as_str().unwrap().contains("propose_move_to_latest") && events.is_empty(), "{r}");
+        let r = handle_tool(&v, "propose_new_shared_password", &args, "придумал ещё один пароль, поменял на озоне и вк", &mut events);
+        assert_eq!(r["proposed"], true, "{r}");
+    }
+
+    #[test]
+    fn named_site_is_not_forgotten() {
+        let v = demo::vault();
+        let mut events = Vec::new();
+        let said = "придумал новый общий пароль для недоверенных Paper-Kite-06, поменял на хабре";
+        let mut args = json!({"category": "Недоверенные", "person": "Личный", "account_ids": [], "password": "Paper-Kite-06"});
+        let r = handle_tool(&v, "propose_new_shared_password", &args, said, &mut events);
+        let habr = v.accounts.iter().find(|a| a.service == "Хабр").unwrap().id;
+        assert!(r["hint"].as_str().unwrap().contains(&format!("[{habr}]")), "{r}");
+        assert!(events.is_empty());
+        for ids in [json!([0]), json!([habr])] {
+            args["account_ids"] = ids;
+            assert_eq!(handle_tool(&v, "propose_new_shared_password", &args, said, &mut events)["proposed"], true);
+        }
+        // вся категория вместо названного сайта
+        let whole: Vec<u64> = v.accounts.iter().filter(|a| a.person_id == v.people[0].id).map(|a| a.id).collect();
+        args["account_ids"] = json!(whole);
+        assert_eq!(handle_tool(&v, "propose_new_shared_password", &args, said, &mut events)["accounts"], json!([habr]));
+        // из двух названных сайтов модель передала один
+        let avito = v.accounts.iter().find(|a| a.service == "Авито").unwrap().id;
+        args["account_ids"] = json!([habr]);
+        let r = handle_tool(&v, "propose_new_shared_password", &args, "поменял на хабре и авито, новый Paper-Kite-06", &mut events);
+        assert_eq!(r["accounts"], json!([habr, avito]));
+        let r = handle_tool(&v, "propose_new_shared_password", &args, "поменял на хабре, на авито ещё нет", &mut events);
+        assert_eq!(r["accounts"], json!([habr]));
+        args["account_ids"] = json!(whole);
+        let r = handle_tool(&v, "propose_new_shared_password", &args, "сменил пароль недоверенных везде", &mut events);
+        assert_eq!(r["accounts"].as_array().unwrap().len(), 3, "{r}");
+    }
+
+    #[test]
+    fn new_password_is_not_lost_on_move() {
+        let v = demo::vault();
+        let mut events = Vec::new();
+        let ozon = json!({"account_ids": [v.accounts.iter().find(|a| a.service == "Ozon").unwrap().id]});
+        let r = handle_tool(&v, "propose_move_to_latest", &ozon, "поменял на озоне, новый Granite-Owl-81", &mut events);
+        assert!(r["hint"].as_str().unwrap().contains("propose_new_shared_password") && events.is_empty(), "{r}");
+        // пароль из прошлого сообщения, логин и уже записанный пароль переносу не мешают
+        for said in ["на стиме теперь Velvet-Moon-62\nперенеси озон", "перенеси озон ivan2024@example.ru", "на озоне уже Granite-Owl-73"] {
+            events.clear();
+            let r = handle_tool(&v, "propose_move_to_latest", &ozon, said, &mut events);
+            assert_eq!((r["proposed"].as_bool(), events.len()), (Some(true), 1), "{said}: {r}");
+        }
     }
 
     #[test]
@@ -999,7 +1256,7 @@ mod tests {
             call("propose_add_keys", json!({"service": "Антивирус", "keys": ["AAAA-1111"]})),
             json!({"content": "Карточка ниже ждёт подтверждения."}),
         ]);
-        let turn = run_turn(port, &[], "", "сохрани ключ от антивируса AAAA-1111", &v, &mut |_| {}).unwrap();
+        let turn = run_turn(port, &[], "", "сохрани ключ от антивируса AAAA-1111", &v, &mut |_| true).unwrap();
         let requests = model.join().unwrap();
         assert!(matches!(turn.events.as_slice(), [Event::Propose(Change::AddKeys { .. })]), "{:?}", turn.events);
         assert_eq!(turn.answer, "Карточка ниже ждёт подтверждения.");
@@ -1018,7 +1275,7 @@ mod tests {
             call("propose_add_keys", json!({"service": "Антивирус", "keys": ["AAAA-9999"]})),
             json!({"content": "Готово, ключ добавлен."}),
         ]);
-        let turn = run_turn(port, &[], "", "сохрани ключ от антивируса AAAA-1111", &v, &mut |_| {}).unwrap();
+        let turn = run_turn(port, &[], "", "сохрани ключ от антивируса AAAA-1111", &v, &mut |_| true).unwrap();
         model.join().unwrap();
         assert_eq!(turn.answer, NO_CARD);
         assert!(matches!(turn.events.as_slice(), [Event::Note(t)] if t.contains("отличается")), "{:?}", turn.events);

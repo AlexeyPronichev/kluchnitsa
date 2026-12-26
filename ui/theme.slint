@@ -51,8 +51,18 @@ export global Theme {
     out property <string> mono: "Consolas";
 }
 
+// Размер окна: по нему экраны выбирают раскладку. Обновляет AppWindow.
+export global Screen {
+    in-out property <length> width: 1440px;
+    in-out property <length> height: 920px;
+    out property <bool> narrow: Screen.width < 700px;
+    // отступ от края окна
+    out property <length> pad: Screen.narrow ? 16px : 28px;
+}
+
 // Контуры иконок в сетке 24×24, в стиле Tabler.
 export global Icons {
+    out property <string> stop: "M7 7h10v10h-10z";
     out property <string> key: "M4 15a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M10.8 12.2L19 4M16 7l3 3M14 9l2 2";
     out property <string> search: "M4 11a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M20 20l-3.5 -3.5";
     out property <string> plus: "M12 5v14M5 12h14";
@@ -73,6 +83,11 @@ export global Icons {
     out property <string> moon: "M12 3c-0.1 0.3 -0.1 0.7 -0.1 1a7 7 0 0 0 8.1 8c-0.5 4.5 -4.3 8 -9 8a9 9 0 0 1 0 -18c0.3 0 0.7 0 1 0z";
     out property <string> trash:"M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7v-3h6v3";
     out property <string> lock: "M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6a2 2 0 0 1 2 -2zM8 11v-3a4 4 0 1 1 8 0v3M12 15.5v2";
+    out property <string> up: "M6 15l6 -6l6 6";
+    out property <string> down: "M6 9l6 6l6 -6";
+    out property <string> back: "M5 12h14M5 12l6 -6M5 12l6 6";
+    out property <string> menu: "M4 6h16M4 12h16M4 18h16";
+    out property <string> grip: "M9 5v0.5M9 12v0.5M9 19v0.5M15 5v0.5M15 12v0.5M15 19v0.5";
     out property <string> shield: "M12 3l8 3v6c0 4.6 -3.4 8.3 -8 9c-4.6 -0.7 -8 -4.4 -8 -9v-6l8 -3zM9 12l2 2l4 -4";
 }
 
@@ -92,13 +107,17 @@ export component Icon inherits Path {
 
 export component Btn inherits Rectangle {
     in property <string> text;
+    // название для кнопки без текста
+    in property <string> label;
     in property <string> icon;
     in property <bool> primary;
     in property <bool> flat;
     in property <bool> warn;
     in property <length> h: 40px;
+    in property <bool> can-shrink;
     callback clicked;
     height: root.h;
+    horizontal-stretch: 0;
     border-radius: 10px;
     // подсветка при наведении плавно проявляется; цвета берутся из темы без задержки
     property <float> hv: ta.has-hover ? 1 : 0;
@@ -109,7 +128,7 @@ export component Btn inherits Rectangle {
     border-width: (root.primary || root.warn || root.flat) ? 0px : 1px;
     border-color: Theme.line3;
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.text != "" ? root.text : root.label;
     accessible-action-default => {
         root.clicked();
     }
@@ -126,12 +145,13 @@ export component Btn inherits Rectangle {
                 size: 17px;
             }
         }
-        Text {
+        if root.text != "": Text {
             text: root.text;
             color: root.primary || root.warn ? Theme.bg : (root.flat ? Theme.accent : Theme.ink);
             font-size: 14px;
             font-weight: root.primary || root.warn ? 600 : 400;
             vertical-alignment: center;
+            overflow: root.can-shrink ? TextOverflow.elide : TextOverflow.clip;
         }
     }
     ta := TouchArea {
@@ -146,8 +166,10 @@ export component IconBtn inherits Rectangle {
     in property <string> icon;
     in property <string> label;
     in property <bool> primary;
+    in property <bool> enabled: true;
     out property <bool> hovered: ta.has-hover;
     callback clicked;
+    opacity: root.enabled ? 1 : 0.4;
     width: 44px;
     height: 44px;
     border-radius: 10px;
@@ -158,8 +180,11 @@ export component IconBtn inherits Rectangle {
     border-color: Theme.line3;
     accessible-role: button;
     accessible-label: root.label;
+    accessible-enabled: root.enabled;
     accessible-action-default => {
-        root.clicked();
+        if (root.enabled) {
+            root.clicked();
+        }
     }
     Icon {
         d: root.icon;
@@ -167,7 +192,8 @@ export component IconBtn inherits Rectangle {
         size: 19px;
     }
     ta := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
         clicked => {
             root.clicked();
         }
@@ -178,6 +204,8 @@ export component Chip inherits Rectangle {
     in property <string> text;
     in property <color> fg;
     in property <color> bg;
+    // длинный текст обрезается многоточием
+    in property <bool> can-shrink;
     background: root.bg;
     border-radius: 7px;
     HorizontalLayout {
@@ -191,6 +219,7 @@ export component Chip inherits Rectangle {
             font-size: 13px;
             font-weight: 500;
             vertical-alignment: center;
+            overflow: root.can-shrink ? TextOverflow.elide : TextOverflow.clip;
         }
     }
 }
@@ -207,8 +236,252 @@ export component Divider inherits Rectangle {
     background: Theme.line2;
 }
 
+// «Показать» и «Копировать» рядом с паролем.
+export component SecretButtons inherits HorizontalLayout {
+    in property <bool> shown;
+    in property <bool> can-copy: true;
+    in property <length> h: 44px;
+    callback toggle();
+    callback copy();
+    spacing: 10px;
+    alignment: start;
+    Btn {
+        text: root.shown ? "Скрыть" : "Показать";
+        icon: root.shown ? Icons.eye-off : Icons.eye;
+        h: root.h;
+        clicked => {
+            root.toggle();
+        }
+    }
+    if root.can-copy: Btn {
+        text: "Копировать";
+        icon: Icons.copy;
+        primary: true;
+        h: root.h;
+        clicked => {
+            root.copy();
+        }
+    }
+}
+
+// Подсказка-кнопка с круглыми краями: примеры запросов.
+export component Pill inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    height: 36px;
+    border-radius: 18px;
+    border-width: 1px;
+    border-color: Theme.line3;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => {
+        root.clicked();
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text {
+            text: root.text;
+            color: Theme.ink2;
+            font-size: 14px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export struct Pasted {
+    // в буфере есть переводы строк Windows: текст поля уже собран без них
+    own: bool,
+    text: string,
+    caret: int,
+}
+
+export global Edit {
+    // вставка из буфера в текст поля вместо выделения from..to; обработчик в src\main.rs
+    callback pasted(/* text */ string, /* from */ int, /* to */ int, /* one-line */ bool) -> Pasted;
+}
+
+// Основа всех полей. Slint узнаёт сочетания Ctrl только по латинским буквам, поэтому в русской
+// раскладке Ctrl+С, Ctrl+М и остальные разбираются здесь: буквы стоят на тех же клавишах.
+export component EditInput inherits TextInput {
+    // Enter вызывает accepted, новая строка — Shift+Enter
+    in property <bool> enter-accepts;
+    property <string> letter;
+    // последняя вставка, которую поле собрало само: Slint о ней не знает, поэтому отмена своя
+    property <Pasted> clean;
+    property <string> before;
+    property <string> after;
+    property <bool> undone;
+    color: Theme.ink;
+    selection-background-color: Theme.selection;
+    selection-foreground-color: Theme.ink;
+    function put(text: string, caret: int) {
+        self.text = text;
+        self.set-selection-offsets(caret, caret);
+        self.edited();
+    }
+    function insert-clipboard() {
+        self.clean = Edit.pasted(self.text, min(self.cursor-position-byte-offset, self.anchor-position-byte-offset), max(self.cursor-position-byte-offset, self.anchor-position-byte-offset), self.single-line);
+        if (!self.clean.own) {
+            self.paste();
+            return;
+        }
+        self.before = self.text;
+        self.after = self.clean.text;
+        self.undone = false;
+        self.put(self.clean.text, self.clean.caret);
+    }
+    function step-back() {
+        if (!self.undone && self.after != "" && self.text == self.after) {
+            self.undone = true;
+            self.put(self.before, 1000000);
+        } else {
+            self.undo();
+        }
+    }
+    function step-forward() {
+        if (self.undone && self.text == self.before) {
+            self.undone = false;
+            self.put(self.after, 1000000);
+        } else {
+            self.redo();
+        }
+    }
+    key-pressed(e) => {
+        if (self.enter-accepts && e.text == Key.Return && !e.modifiers.shift) {
+            self.accepted();
+            return accept;
+        }
+        // прежние сочетания Windows
+        if (e.text == Key.Insert && e.modifiers.control) {
+            self.copy();
+            return accept;
+        }
+        if (e.text == Key.Insert && e.modifiers.shift && !self.read-only) {
+            self.insert-clipboard();
+            return accept;
+        }
+        if (e.text == Key.Delete && e.modifiers.shift && !e.modifiers.control && !self.read-only) {
+            self.cut();
+            return accept;
+        }
+        if (!e.modifiers.control || e.modifiers.alt || e.modifiers.meta) {
+            return reject;
+        }
+        self.letter = e.text.to-lowercase();
+        if (self.letter == "с") {
+            self.copy();
+            return accept;
+        }
+        if (self.letter == "ф") {
+            self.select-all();
+            return accept;
+        }
+        if (self.read-only) {
+            return reject;
+        }
+        if (self.letter == "м" || self.letter == "v") {
+            self.insert-clipboard();
+            return accept;
+        }
+        if (self.letter == "ч") {
+            self.cut();
+            return accept;
+        }
+        if (self.letter == "я" || self.letter == "z") {
+            if (e.modifiers.shift) {
+                self.step-forward();
+            } else {
+                self.step-back();
+            }
+            return accept;
+        }
+        if (self.letter == "н" || self.letter == "y") {
+            self.step-forward();
+            return accept;
+        }
+        return reject;
+    }
+}
+
+// Текст, который можно выделить мышью и скопировать.
+export component SelText inherits EditInput {
+    read-only: true;
+    single-line: false;
+    wrap: word-wrap;
+    text-cursor-width: 0px;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+// Одна строка ввода без рамки. Длинный текст прокручивается за курсором.
+export component LineInput inherits Rectangle {
+    in property <string> placeholder;
+    in property <bool> secret;
+    in property <length> font-size: 15px;
+    in-out property <string> text;
+    out property <bool> has-focus: ti.has-focus;
+    callback accepted();
+    callback edited(string);
+    clip: true;
+    forward-focus: ti;
+    accessible-role: text-input;
+    accessible-placeholder-text: root.placeholder;
+    accessible-value: root.secret ? "" : root.text;
+    accessible-action-set-value(v) => {
+        root.text = v;
+        root.edited(v);
+    }
+    if root.text == "": Text {
+        x: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.dim;
+        font-size: root.font-size;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ti := EditInput {
+        property <length> scroll;
+        x: min(0px, max(parent.width - self.width, self.scroll));
+        width: max(parent.width, self.preferred-width + 2px);
+        height: parent.height;
+        text <=> root.text;
+        font-size: root.font-size;
+        vertical-alignment: center;
+        single-line: true;
+        input-type: root.secret ? InputType.password : InputType.text;
+        accessible-role: none;
+        accepted => {
+            root.accepted();
+        }
+        edited => {
+            root.edited(self.text);
+        }
+        cursor-position-changed(pos) => {
+            if (pos.x + self.x < 0px) {
+                self.scroll = -pos.x;
+            } else if (pos.x + self.x > parent.width - 2px) {
+                self.scroll = parent.width - 2px - pos.x;
+            }
+        }
+    }
+    public function focus-field() {
+        ti.focus();
+    }
+}
+
 // Поле ввода Ключницы: темнее карточки, рамка подсвечивается при фокусе.
-// Длинный текст прокручивается за курсором, как в обычном поле.
 export component Input inherits Rectangle {
     in property <string> placeholder;
     in property <bool> secret;
@@ -220,11 +493,55 @@ export component Input inherits Rectangle {
     border-radius: 9px;
     background: Theme.field;
     border-width: 1px;
+    border-color: line.has-focus ? Theme.accent : (ta.has-hover ? Theme.line3 : Theme.line2);
+    forward-focus: line;
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            line.focus-field();
+        }
+    }
+    line := LineInput {
+        x: 12px;
+        width: parent.width - 24px;
+        placeholder: root.placeholder;
+        secret: root.secret;
+        font-size: root.font-size;
+        text <=> root.text;
+        accepted => {
+            root.accepted();
+        }
+        edited(t) => {
+            root.edited(t);
+        }
+    }
+    public function focus-field() {
+        line.focus-field();
+    }
+}
+
+// Поле для длинного текста: растёт вместе с ним, а после max-text прокручивается за курсором.
+export component Memo inherits Rectangle {
+    in property <string> placeholder;
+    in property <length> font-size: 15px;
+    in property <bool> enter-accepts;
+    in property <length> min-text: 20px;
+    in property <length> max-text: 240px;
+    in-out property <string> text;
+    callback accepted();
+    callback edited(string);
+    property <length> pad: 10px;
+    property <length> scroll;
+    property <bool> scrollable: ti.height > box.height + 1px;
+    height: max(root.min-text, min(root.max-text, ti.preferred-height)) + 2 * root.pad;
+    border-radius: 9px;
+    background: Theme.field;
+    border-width: 1px;
     border-color: ti.has-focus ? Theme.accent : (ta.has-hover ? Theme.line3 : Theme.line2);
     forward-focus: ti;
     accessible-role: text-input;
     accessible-placeholder-text: root.placeholder;
-    accessible-value: root.secret ? "" : root.text;
+    accessible-value: root.text;
     accessible-action-set-value(v) => {
         root.text = v;
         root.edited(v);
@@ -234,34 +551,38 @@ export component Input inherits Rectangle {
         clicked => {
             ti.focus();
         }
+        scroll-event(e) => {
+            if (!root.scrollable || (e.delta-y > 0 && ti.y >= 0px) || (e.delta-y < 0 && ti.y <= box.height - ti.height)) {
+                return reject;
+            }
+            root.scroll = min(0px, max(box.height - ti.height, ti.y + e.delta-y));
+            return accept;
+        }
     }
-    Rectangle {
+    box := Rectangle {
         x: 12px;
+        y: root.pad;
         width: parent.width - 24px;
+        height: parent.height - 2 * root.pad;
         clip: true;
         if root.text == "": Text {
             x: 0;
+            y: 0;
             width: parent.width;
-            height: parent.height;
             text: root.placeholder;
             color: Theme.dim;
             font-size: root.font-size;
-            vertical-alignment: center;
             overflow: elide;
         }
-        ti := TextInput {
-            property <length> scroll;
-            x: min(0px, max(parent.width - self.width, self.scroll));
-            width: max(parent.width, self.preferred-width + 2px);
-            height: parent.height;
+        ti := EditInput {
+            y: min(0px, max(parent.height - self.height, root.scroll));
+            width: parent.width;
+            height: max(parent.height, self.preferred-height);
             text <=> root.text;
             font-size: root.font-size;
-            color: Theme.ink;
-            vertical-alignment: center;
-            single-line: true;
-            input-type: root.secret ? InputType.password : InputType.text;
-            selection-background-color: Theme.selection;
-            selection-foreground-color: Theme.ink;
+            single-line: false;
+            wrap: word-wrap;
+            enter-accepts: root.enter-accepts;
             accessible-role: none;
             accepted => {
                 root.accepted();
@@ -270,16 +591,56 @@ export component Input inherits Rectangle {
                 root.edited(self.text);
             }
             cursor-position-changed(pos) => {
-                if (pos.x + self.scroll < 0px) {
-                    self.scroll = -pos.x;
-                } else if (pos.x + self.scroll > parent.width - 2px) {
-                    self.scroll = parent.width - 2px - pos.x;
+                if (pos.y + self.y < 0px) {
+                    root.scroll = -pos.y;
+                } else if (pos.y + root.font-size * 1.4 + self.y > parent.height) {
+                    root.scroll = parent.height - root.font-size * 1.4 - pos.y;
                 }
             }
         }
     }
+    if root.scrollable: Rectangle {
+        x: parent.width - 6px;
+        y: root.pad + box.height * (-ti.y / ti.height);
+        width: 3px;
+        height: box.height * (box.height / ti.height);
+        border-radius: 1.5px;
+        background: Theme.line3;
+    }
     public function focus-field() {
         ti.focus();
+    }
+}
+
+// Пока поверх окна открыто другое, набор с клавиатуры остаётся в нём: Tab не уходит под него.
+export component FocusTrap inherits FocusScope {
+    // курсор ставит первое поле самого окна
+    in property <bool> field-first;
+    callback escape();
+    init => {
+        if (!root.field-first) {
+            root.focus();
+        }
+    }
+    key-pressed(e) => {
+        if (e.text == Key.Escape) {
+            root.escape();
+            return accept;
+        }
+        if (e.text == Key.Tab || (e.text == Key.Backtab && !root.has-focus)) {
+            return reject;
+        }
+        return accept;
+    }
+    @children
+    FocusScope {
+        x: 0;
+        y: 0;
+        width: 1px;
+        height: 1px;
+        focus-gained => {
+            root.focus();
+        }
     }
 }
 
@@ -325,6 +686,8 @@ export component Segmented inherits Rectangle {
         padding: 3px;
         spacing: 3px;
         for item[i] in root.items: Rectangle {
+            preferred-width: 1px;
+            horizontal-stretch: 1;
             border-radius: 8px;
             background: root.current == i ? Theme.raised : (sta.has-hover ? Theme.hover : transparent);
             animate background { duration: 150ms; }

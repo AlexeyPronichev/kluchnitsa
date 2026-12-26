@@ -6,11 +6,30 @@ use sha1::Sha1;
 
 pub const STEP: u64 = 30;
 
+/// Настройки из ссылки otpauth://, с которыми коды выходили бы неверными: их больше шести цифр,
+/// другой шаг или не SHA-1. `None` — обычный ключ.
+pub fn unusual(input: &str) -> Option<String> {
+    let (_, query) = input.trim().split_once('?')?;
+    let mut parts = Vec::new();
+    for (key, value) in query.split('&').filter_map(|kv| kv.split_once('=')) {
+        match key.to_lowercase().as_str() {
+            "digits" if value != "6" => parts.push(format!("цифр: {value}")),
+            "period" if value != "30" => parts.push(format!("шаг: {value} с")),
+            "algorithm" if !value.replace('-', "").eq_ignore_ascii_case("sha1") => parts.push(value.to_uppercase()),
+            _ => {}
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 /// Достаёт ключ из ввода пользователя и проверяет, что он читается.
 /// Возвращает ключ в виде base32 без пробелов, заглавными буквами.
 pub fn normalize_secret(input: &str) -> Option<String> {
     let raw = input.trim();
     let secret = if raw.to_lowercase().starts_with("otpauth://") {
+        if unusual(raw).is_some() {
+            return None;
+        }
         let query = raw.split_once('?')?.1;
         let value = query
             .split('&')
@@ -123,6 +142,10 @@ mod tests {
             normalize_secret("otpauth://totp/VK:ivan?secret=JBSWY3DPEHPK3PXP&issuer=VK").as_deref(),
             Some("JBSWY3DPEHPK3PXP")
         );
+        let odd = "otpauth://totp/X?secret=JBSWY3DPEHPK3PXP&digits=8&period=60";
+        assert!(normalize_secret(odd).is_none());
+        assert_eq!(unusual(odd).as_deref(), Some("цифр: 8, шаг: 60 с"));
+        assert!(normalize_secret("otpauth://totp/X?secret=JBSWY3DPEHPK3PXP&algorithm=SHA1&digits=6&period=30").is_some());
         assert!(normalize_secret("не ключ").is_none());
         assert!(normalize_secret("").is_none());
     }

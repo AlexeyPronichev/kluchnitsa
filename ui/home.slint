@@ -1,7 +1,7 @@
 // Вкладка «Главная»: одна строка поиска по всей базе и сводка, что требует внимания.
 
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Icons, Icon, Btn, Chip, Card, Divider } from "theme.slint";
+import { Theme, Screen, Icons, Icon, Btn, Pill, Chip, Card, Divider, LineInput } from "theme.slint";
 
 export struct PersonTile {
     id: int,
@@ -11,12 +11,7 @@ export struct PersonTile {
     fg: color,
     bg: color,
     add: bool,
-    filler: bool,
     me: bool,
-}
-
-export struct TileRow {
-    items: [PersonTile],
 }
 
 export struct AttentionItem {
@@ -64,7 +59,7 @@ export struct SearchResult {
 }
 
 export global HomeData {
-    in property <[TileRow]> people-rows;
+    in property <[PersonTile]> people;
     in property <[AttentionItem]> attention;
     in property <[SharedProgress]> shared;
     in property <[RecentItem]> recent;
@@ -85,12 +80,18 @@ export global HomeData {
 component PersonTileView inherits Rectangle {
     in property <PersonTile> tile;
     callback add();
-    min-height: 96px;
+    // одна высота у всех: в ряд помещается подпись в две строки
+    height: 106px;
     border-radius: 16px;
-    background: root.tile.filler || root.tile.add ? transparent : (ta.has-hover ? Theme.card-hover : Theme.surface);
-    border-width: root.tile.filler ? 0px : 1px;
+    background: root.tile.add ? transparent : (ta.has-hover ? Theme.card-hover : Theme.surface);
+    border-width: 1px;
     border-color: root.tile.add ? Theme.line3 : Theme.line2;
-    if !root.tile.filler: HorizontalLayout {
+    accessible-role: button;
+    accessible-label: root.tile.name;
+    accessible-action-default => {
+        ta.clicked();
+    }
+    HorizontalLayout {
         padding: 20px;
         spacing: 16px;
         VerticalLayout {
@@ -130,12 +131,12 @@ component PersonTileView inherits Rectangle {
                 color: Theme.sec;
                 font-size: 14px;
                 wrap: word-wrap;
+                overflow: elide;
             }
         }
     }
     ta := TouchArea {
-        enabled: !root.tile.filler;
-        mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default;
+        mouse-cursor: pointer;
         clicked => {
             if (root.tile.add) {
                 root.add();
@@ -146,22 +147,50 @@ component PersonTileView inherits Rectangle {
     }
 }
 
+component ResultActions inherits HorizontalLayout {
+    in property <SearchResult> res;
+    spacing: 14px;
+    alignment: start;
+    if root.res.has-totp: Btn {
+        text: "\{root.res.code}  ·  \{HomeData.totp-secs} с";
+        h: 44px;
+        clicked => {
+            HomeData.copy-code(root.res.id);
+        }
+    }
+    Btn {
+        text: root.res.copy-label;
+        icon: Icons.copy;
+        h: 44px;
+        clicked => {
+            HomeData.copy-password(root.res.id);
+        }
+    }
+}
+
 component ResultCard inherits Rectangle {
     in property <SearchResult> res;
     background: ta.has-hover ? Theme.card-hover : Theme.surface;
     border-radius: 14px;
     border-width: 1px;
     border-color: Theme.line2;
+    accessible-role: button;
+    accessible-label: root.res.name;
+    accessible-action-default => {
+        ta.clicked();
+    }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => {
             HomeData.open-account(root.res.person-id, root.res.id);
         }
     }
-    HorizontalLayout {
-        padding: 14px;
-        padding-left: 16px;
-        padding-right: 16px;
+    VerticalLayout {
+      padding: 14px;
+      padding-left: 16px;
+      padding-right: 16px;
+      spacing: 12px;
+      HorizontalLayout {
         spacing: 14px;
         VerticalLayout {
             alignment: center;
@@ -190,6 +219,7 @@ component ResultCard inherits Rectangle {
                     color: Theme.ink;
                     font-size: 16px;
                     font-weight: 600;
+                    overflow: elide;
                 }
                 Text {
                     text: "· " + root.res.owner;
@@ -213,37 +243,25 @@ component ResultCard inherits Rectangle {
                 bg: root.res.chip-bg;
             }
         }
-        if root.res.has-totp: VerticalLayout {
+        if !Screen.narrow: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
-            Btn {
-                text: "\{root.res.code}  ·  \{HomeData.totp-secs} с";
-                h: 44px;
-                clicked => {
-                    HomeData.copy-code(root.res.id);
-                }
+            ResultActions {
+                res: root.res;
             }
         }
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            Btn {
-                text: root.res.copy-label;
-                icon: Icons.copy;
-                h: 44px;
-                clicked => {
-                    HomeData.copy-password(root.res.id);
-                }
-            }
-        }
+      }
+      if Screen.narrow: ResultActions {
+          res: root.res;
+      }
     }
 }
 
 component AttentionRow inherits Rectangle {
     in property <AttentionItem> item;
     in property <bool> last;
-    min-height: 66px;
-    VerticalLayout {
+    min-height: max(66px, inner.min-height);
+    inner := VerticalLayout {
         HorizontalLayout {
             padding-top: 12px;
             padding-bottom: 12px;
@@ -296,6 +314,11 @@ export component HomeView inherits Rectangle {
         self.appear = 1;
     }
     opacity: root.appear;
+    // ширина содержимого и число плиток и карточек в ряду
+    property <length> wide: min(1184px, root.width - 2 * Screen.pad);
+    property <length> column: min(860px, root.wide);
+    property <int> tiles: root.wide >= 1130px ? 4 : root.wide >= 840px ? 3 : root.wide >= 550px ? 2 : 1;
+    property <int> cards: root.wide >= 860px ? 2 : 1;
     callback add-person();
     callback add-account();
     callback add-category();
@@ -305,23 +328,23 @@ export component HomeView inherits Rectangle {
     ScrollView {
         VerticalLayout {
             alignment: start;
-            padding-top: 44px;
+            padding-top: Screen.narrow ? 24px : 44px;
             padding-bottom: 40px;
             HorizontalLayout {
                 alignment: center;
                 VerticalLayout {
-                    width: min(1184px, root.width - 56px);
+                    width: root.wide;
                     spacing: 28px;
 
                     // ---------- строка поиска ----------
                     HorizontalLayout {
                         alignment: center;
                         VerticalLayout {
-                            width: min(860px, root.width - 56px);
+                            width: root.column;
                             spacing: 14px;
                             Text {
                                 text: "Что ищем?";
-                                font-size: 40px;
+                                font-size: Screen.narrow ? 30px : 40px;
                                 font-weight: 600;
                                 color: Theme.ink;
                             }
@@ -349,32 +372,16 @@ export component HomeView inherits Rectangle {
                                             size: 22px;
                                         }
                                     }
-                                    Rectangle {
+                                    input := LineInput {
                                         horizontal-stretch: 1;
-                                        input := TextInput {
-                                            width: parent.width;
-                                            height: parent.height;
-                                            text <=> HomeData.query;
-                                            font-size: 20px;
-                                            color: Theme.ink;
-                                            selection-background-color: Theme.selection;
-                                            vertical-alignment: center;
-                                            single-line: true;
-                                            edited => {
-                                                HomeData.query-edited(self.text);
-                                            }
-                                            accepted => {
-                                                HomeData.accepted();
-                                            }
+                                        text <=> HomeData.query;
+                                        placeholder: "Например: почта рабочий";
+                                        font-size: 20px;
+                                        edited(t) => {
+                                            HomeData.query-edited(t);
                                         }
-                                        if HomeData.query == "": Text {
-                                            x: 0;
-                                            width: parent.width;
-                                            height: parent.height;
-                                            text: "Например: почта рабочий";
-                                            color: Theme.dim;
-                                            font-size: 20px;
-                                            vertical-alignment: center;
+                                        accepted => {
+                                            HomeData.accepted();
                                         }
                                     }
                                     VerticalLayout {
@@ -392,31 +399,13 @@ export component HomeView inherits Rectangle {
                                     }
                                 }
                             }
-                            HorizontalLayout {
+                            FlexboxLayout {
                                 spacing: 8px;
-                                alignment: start;
-                                for h in HomeData.hints: Rectangle {
-                                    height: 36px;
-                                    border-radius: 18px;
-                                    border-width: 1px;
-                                    border-color: Theme.line3;
-                                    background: hta.has-hover ? Theme.hover : transparent;
-                                    HorizontalLayout {
-                                        padding-left: 14px;
-                                        padding-right: 14px;
-                                        Text {
-                                            text: h;
-                                            color: Theme.ink2;
-                                            font-size: 14px;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                    hta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => {
-                                            HomeData.query = h;
-                                            HomeData.query-edited(h);
-                                        }
+                                for h in HomeData.hints: Pill {
+                                    text: h;
+                                    clicked => {
+                                        HomeData.query = h;
+                                        HomeData.query-edited(h);
                                     }
                                 }
                             }
@@ -427,12 +416,13 @@ export component HomeView inherits Rectangle {
                     if HomeData.query != "": HorizontalLayout {
                         alignment: center;
                         VerticalLayout {
-                            width: min(860px, root.width - 56px);
+                            width: root.column;
                             spacing: 8px;
                             Text {
                                 text: HomeData.result-line;
                                 color: Theme.sec;
                                 font-size: 14px;
+                                wrap: word-wrap;
                             }
                             for r in HomeData.results: ResultCard {
                                 res: r;
@@ -488,21 +478,21 @@ export component HomeView inherits Rectangle {
                     // ---------- сводка ----------
                     if HomeData.query == "": VerticalLayout {
                         spacing: 20px;
-                        for tr in HomeData.people-rows: HorizontalLayout {
+                        FlexboxLayout {
                             spacing: 16px;
-                            for t in tr.items: PersonTileView {
+                            height: ceil(HomeData.people.length / root.tiles) * 122px - 16px;
+                            for t in HomeData.people: PersonTileView {
                                 tile: t;
-                                horizontal-stretch: 1;
+                                width: (root.wide - (root.tiles - 1) * 16px) / root.tiles - 0.5px;
                                 add => {
                                     root.add-person();
                                 }
                             }
                         }
-                        HorizontalLayout {
+                        FlexboxLayout {
                             spacing: 16px;
-                            alignment: stretch;
                             Card {
-                                horizontal-stretch: 1;
+                                width: (root.wide - (root.cards - 1) * 16px) / root.cards - 0.5px;
                                 VerticalLayout {
                                     padding: 20px;
                                     alignment: start;
@@ -537,7 +527,7 @@ export component HomeView inherits Rectangle {
                                 }
                             }
                             Card {
-                                horizontal-stretch: 1;
+                                width: (root.wide - (root.cards - 1) * 16px) / root.cards - 0.5px;
                                 VerticalLayout {
                                     padding: 20px;
                                     spacing: 14px;
@@ -626,9 +616,8 @@ export component HomeView inherits Rectangle {
                                 }
                             }
                         }
-                        HorizontalLayout {
+                        FlexboxLayout {
                             spacing: 10px;
-                            alignment: start;
                             Btn {
                                 text: "Добавить аккаунт или ключ";
                                 icon: Icons.plus;

@@ -1,8 +1,8 @@
 ﻿# Собирает релиз для GitHub в dist\release-<версия>:
 #  Kluchnitsa-<версия>-windows-x64.zip — готовая папка «Ключница» для флэшки: Ключница.exe, пустая data,
 #    движок в llama, папка model (без весов), «скачать-модель.cmd» и лицензии;
-#  с параметром -ModelParts ещё и части модели Qwen3.5-9B-Q6_K-0000N-of-00004.gguf в dist\model-parts
-#    (GitHub не берёт файлы больше 2 ГБ). Они нужны, только если модель сменилась: текущая лежит в релизе 1.0.0.
+#  с параметром -ModelParts ещё и части модели gemma-4-12b-it-qat-q4_0-0000N-of-00004.gguf в dist\model-parts
+#    (GitHub не берёт файлы больше 2 ГБ). Они нужны, только если модель сменилась: текущая лежит в релизе 1.2.0.
 param([switch]$ModelParts)
 . (Join-Path $PSScriptRoot 'env.ps1')
 $root = Split-Path -Parent $PSScriptRoot
@@ -29,7 +29,7 @@ try {
     Copy-Item (Join-Path $llama '*') (Join-Path $app 'llama') -Recurse
     Copy-Item (Join-Path $root 'assets\licenses\llama.cpp-LICENSE.txt') (Join-Path $app 'llama\LICENSE-llama.cpp.txt')
     Copy-Item (Join-Path $root 'assets\model-readme.txt') (Join-Path $app 'model\ПРОЧТИ.txt')
-    Copy-Item (Join-Path $root 'assets\licenses\Qwen3.5-LICENSE.txt') (Join-Path $app 'model\LICENSE-Qwen3.5.txt')
+    Copy-Item (Join-Path $root 'assets\licenses\Gemma-4-LICENSE.txt') (Join-Path $app 'model\LICENSE-Gemma-4.txt')
 
     # ZipFile сохраняет и пустую папку data.
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -40,7 +40,7 @@ try {
     $parts = Join-Path $root 'dist\model-parts'
     if ($ModelParts -and -not (Get-ChildItem $parts -Filter '*-of-*.gguf' -ErrorAction SilentlyContinue)) {
         New-Item -ItemType Directory -Force $parts | Out-Null
-        & (Join-Path $llama 'llama-gguf-split.exe') --split --split-max-size 1950M (Join-Path $root 'model\Qwen3.5-9B-Q6_K.gguf') (Join-Path $parts 'Qwen3.5-9B-Q6_K')
+        & (Join-Path $llama 'llama-gguf-split.exe') --split --split-max-size 1950M (Join-Path $root 'model\gemma-4-12b-it-qat-q4_0.gguf') (Join-Path $parts 'gemma-4-12b-it-qat-q4_0')
         if ($LASTEXITCODE -ne 0) { throw 'Не удалось разрезать модель' }
     }
     Write-Host ("Архив: {0}  ({1:N1} МБ)" -f $zip, ((Get-Item $zip).Length / 1MB))

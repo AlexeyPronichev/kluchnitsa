@@ -17,7 +17,7 @@ use crate::view::PALETTE_SIZE;
 const ACCOUNTS_SHEET: &str = "Аккаунты";
 const SHARED_SHEET: &str = "Общие пароли";
 
-const HEADERS: [&str; 15] = [
+const HEADERS: [&str; 17] = [
     "Профиль",
     "Категория",
     "Вид категории",
@@ -26,6 +26,8 @@ const HEADERS: [&str; 15] = [
     "Логин",
     "Пароль",
     "Версия общего пароля",
+    "Телефон",
+    "Почта",
     "Привязка",
     "Заметка",
     "Ключ для кодов",
@@ -71,6 +73,8 @@ pub fn export(v: &Vault, path: &Path) -> Result<usize> {
                 a.login.clone(),
                 v.effective_password(a).unwrap_or_default(),
                 version,
+                a.phone.clone(),
+                a.email.clone(),
                 a.bind.clone(),
                 a.note.clone(),
                 a.totp_secret.clone(),
@@ -87,7 +91,7 @@ pub fn export(v: &Vault, path: &Path) -> Result<usize> {
                 }
             }
         }
-        for (c, w) in [12, 16, 14, 22, 22, 26, 22, 12, 28, 32, 22, 16, 16, 34, 22].iter().enumerate() {
+        for (c, w) in [12, 16, 14, 22, 22, 26, 22, 12, 20, 26, 28, 32, 22, 16, 16, 34, 22].iter().enumerate() {
             ws.set_column_width(c as u16, *w)?;
         }
         ws.set_freeze_panes(1, 0)?;
@@ -158,6 +162,8 @@ enum Col {
     Login,
     Password,
     Version,
+    Phone,
+    Email,
     Bind,
     Note,
     Totp,
@@ -194,14 +200,18 @@ fn classify(header: &str) -> Option<Col> {
         Col::Person
     } else if has("парол") || has("password") || is("pass") {
         Col::Password
-    } else if has("логин") || has("login") || has("почта") || has("email") || has("e-mail") || has("username") || is("user") || has("пользовател") {
+    } else if has("логин") || has("login") || has("username") || is("user") || has("пользовател") {
         Col::Login
+    } else if has("почта") || has("email") || has("e-mail") {
+        Col::Email
     } else if has("адрес") || is("url") || has("ссылк") || is("link") {
         Col::Url
     } else if has("сервис") || has("service") || has("название") || is("name") || has("сайт") || is("site") || is("website") {
         Col::Service
-    } else if has("привязк") || has("телефон") || is("phone") {
+    } else if has("привязк") {
         Col::Bind
+    } else if has("телефон") || is("phone") {
+        Col::Phone
     } else if has("заметк") || has("примечан") || has("коммент") || has("note") || has("описание") {
         Col::Note
     } else {
@@ -219,9 +229,19 @@ fn parse_version(s: &str) -> Option<u32> {
     digits.parse().ok().filter(|n| *n > 0)
 }
 
+/// Номер строки перед кодом: «3. 1111 2222» → «1111 2222».
+fn without_number(code: &str) -> &str {
+    let rest = code.trim_start_matches(|c: char| c.is_ascii_digit());
+    let digits = code.len() - rest.len();
+    match rest.strip_prefix(['.', ')']) {
+        Some(tail) if (1..=2).contains(&digits) && tail.starts_with(char::is_whitespace) && !tail.trim().is_empty() => tail.trim(),
+        _ => code,
+    }
+}
+
 fn split_codes(s: &str) -> Vec<String> {
     s.split(['\n', ';', ','])
-        .map(|c| c.trim().to_string())
+        .map(|c| without_number(c.trim()).to_string())
         .filter(|c| !c.is_empty())
         .collect()
 }
@@ -307,6 +327,12 @@ fn header_map(rows: &[Vec<String>]) -> Option<(usize, HashMap<Col, usize>)> {
         for (c, cell) in row.iter().enumerate() {
             if let Some(col) = classify(cell) {
                 map.entry(col).or_insert(c);
+            }
+        }
+        // в простой таблице без столбца «Логин» входят по почте
+        if !map.contains_key(&Col::Login) {
+            if let Some(c) = map.remove(&Col::Email) {
+                map.insert(Col::Login, c);
             }
         }
         if map.contains_key(&Col::Service) {
@@ -407,6 +433,8 @@ pub fn import(v: &mut Vault, path: &Path, default_person: u64, now: &str) -> Res
             service: service.clone(),
             url: get(Col::Url),
             login,
+            phone: get(Col::Phone),
+            email: get(Col::Email),
             bind: get(Col::Bind),
             note: [get(Col::Note), spare_keys.join(", ")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(". Ключи: "),
             keys,
@@ -430,6 +458,7 @@ pub fn import(v: &mut Vault, path: &Path, default_person: u64, now: &str) -> Res
             .map(|code| BackupCode { code, used: false })
             .chain(split_codes(&get(Col::UsedCodes)).into_iter().map(|code| BackupCode { code, used: true }))
             .collect();
+        account.split_bind();
         account.id = imp.v.alloc_id();
         imp.v.accounts.push(account);
         imp.report.added += 1;
@@ -475,6 +504,7 @@ mod tests {
             assert_eq!(b.backup_codes.len(), a.backup_codes.len(), "{}", a.service);
             assert_eq!(b.totp_secret, a.totp_secret);
             assert_eq!(b.keys, a.keys, "{}", a.service);
+            assert_eq!((&b.phone, &b.email, &b.bind), (&a.phone, &a.email, &a.bind), "{}", a.service);
         }
 
         // Повторный импорт ничего не задваивает.
@@ -530,7 +560,16 @@ mod tests {
         assert_eq!(classify("Ключи"), Some(Col::Keys));
         assert_eq!(classify("Лицензионный ключ"), Some(Col::Keys));
         assert_eq!(classify("Вид категории"), Some(Col::Kind));
-        assert_eq!(classify("E-mail"), Some(Col::Login));
+        assert_eq!(classify("E-mail"), Some(Col::Email));
+        assert_eq!(classify("Логин или почта"), Some(Col::Login));
+        assert_eq!(classify("Телефон"), Some(Col::Phone));
+        assert_eq!(classify("Привязка"), Some(Col::Bind));
+        // без столбца «Логин» почта и есть логин
+        let row = |cells: &[&str]| vec![cells.iter().map(|c| c.to_string()).collect::<Vec<_>>()];
+        let (_, map) = header_map(&row(&["Сайт", "Почта", "Пароль"])).unwrap();
+        assert_eq!((map.get(&Col::Login), map.get(&Col::Email)), (Some(&1), None));
+        let (_, map) = header_map(&row(&["Сайт", "Логин", "Почта"])).unwrap();
+        assert_eq!((map.get(&Col::Login), map.get(&Col::Email)), (Some(&1), Some(&2)));
         assert_eq!(classify("Изменён"), Some(Col::Updated));
         assert_eq!(classify("что-то"), None);
     }

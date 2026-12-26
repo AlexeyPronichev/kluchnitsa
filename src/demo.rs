@@ -75,6 +75,7 @@ pub fn vault() -> Vault {
     ];
     for r in rows {
         let id = v.alloc_id();
+        let (phone, email, bind) = crate::model::split_bind(r.bind);
         let mut a = Account {
             id,
             person_id: r.profile,
@@ -84,7 +85,9 @@ pub fn vault() -> Vault {
             login: r.login.into(),
             password: r.pw.into(),
             shared_version: r.ver,
-            bind: r.bind.into(),
+            phone,
+            email,
+            bind,
             note: r.note.into(),
             created: "2023-01-04T10:00:00+03:00".into(),
             updated: r.updated.into(),

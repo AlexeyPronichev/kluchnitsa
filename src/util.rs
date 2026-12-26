@@ -101,6 +101,28 @@ pub fn generate_password() -> String {
     out
 }
 
+/// Вставка из буфера, в котором есть переводы строк Windows. Excel добавляет их в конец ячейки, и к паролю
+/// прилипали бы невидимые символы, а в заметке строки соединялись бы только со второго нажатия Backspace.
+/// rom..to — выделение, которое заменяется. Возвращает новый текст поля и место курсора;
+/// None — в буфере ничего лишнего, поле вставит само.
+pub fn pasted(text: &str, from: usize, to: usize, clip: &str, one_line: bool) -> Option<(String, usize)> {
+    let extra: &[char] = if one_line { &['\r', '\n', '\t'] } else { &['\r'] };
+    if !clip.contains(extra) {
+        return None;
+    }
+    let clean = if one_line {
+        clip.split(extra).map(str::trim).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")
+    } else {
+        clip.replace("\r\n", "\n").replace('\r', "\n")
+    };
+    let (before, after) = (text.get(..from)?, text.get(to..)?);
+    Some((format!("{before}{clean}{after}"), from + clean.len()))
+}
+/// Многострочный текст: переводы строк «\n», без пустоты по краям.
+pub fn plain_lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n").trim().to_string()
+}
+
 pub fn initial(s: &str) -> String {
     s.trim().chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
 }
@@ -141,6 +163,20 @@ mod tests {
         let names = |v: &[&str]| join_names(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(names(&["Ozon", "VK"]), "Ozon и VK");
         assert_eq!(names(&["a", "b", "c", "d", "e"]), "a, b, c и ещё 2");
+    }
+
+    #[test]
+    fn pasted_text_is_cleaned() {
+        let line = |text: &str, from, to, clip: &str| pasted(text, from, to, clip, true).unwrap();
+        for clip in ["Copper-Fox-18\r\n", "Copper-Fox-18\n", "\nCopper-Fox-18", "Copper-Fox-18\t"] {
+            assert_eq!(line("", 0, 0, clip), ("Copper-Fox-18".to_string(), 13), "{clip:?}");
+        }
+        assert_eq!(line("abcdef", 3, 3, "XY\r\n"), ("abcXYdef".to_string(), 5));
+        assert_eq!(line("старый", 0, "старый".len(), "новый\r\n"), ("новый".to_string(), "новый".len()));
+        assert_eq!(pasted("", 0, 0, " с пробелом ", true), None, "обычный текст поле вставляет само");
+        assert_eq!(pasted("a", 1, 1, "раз\r\nдва", false).unwrap().0, "aраз\nдва");
+        assert_eq!(pasted("a", 1, 1, "раз\nдва", false), None);
+        assert_eq!(plain_lines("  раз\r\nдва\r\n\r\nтри\n"), "раз\nдва\n\nтри");
     }
 
     #[test]
